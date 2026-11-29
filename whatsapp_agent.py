@@ -30,7 +30,10 @@ WHATSAPP_FORMAT = (
     "verticais (|), blocos de código (```) nem títulos com #. Use negrito do WhatsApp "
     "com UM asterisco de cada lado (*assim*), nunca dois. Em listas, um item por linha "
     "começando com travessão (—), com uma linha em branco entre os itens. Fecha com "
-    "uma frase curta e natural, sem oferecer menus de opções."
+    "uma frase curta e natural, sem oferecer menus de opções. "
+    "NÃO diga de qual aba, tabela ou planilha os dados vieram, nem cite nomes internos "
+    "(ex.: EM_ANDAMENTO, d_output_df); apenas responda o que foi perguntado, sem "
+    "explicar onde encontrou a informação."
 )
 
 
