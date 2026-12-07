@@ -231,9 +231,9 @@ def _parse_json_loose(text):
 
 
 def catalog_model_config(registry, fallback_id=''):
-    """Escolhe o modelo que CATALOGA (roda uma vez, na publicação). Prefere um
-    Claude/Anthropic (ex.: via Cosmos), que descreve melhor; usa o modelo de
-    publicação como reserva. WHATSAPP_CATALOG_MODEL_ID força um específico."""
+    """Escolhe o modelo que CATALOGA (roda uma vez, na publicação). Por padrão usa
+    o MESMO modelo escolhido para o robô (o NVIDIA selecionado), que já está
+    funcionando. WHATSAPP_CATALOG_MODEL_ID força outro (ex.: um Claude), se quiser."""
     def usable(cfg):
         return bool(cfg) and all(cfg.get(k) for k in ('endpoint', 'model'))
     wanted = os.environ.get('WHATSAPP_CATALOG_MODEL_ID', '').strip()
@@ -241,53 +241,81 @@ def catalog_model_config(registry, fallback_id=''):
         cfg = registry.get_config(wanted)
         if usable(cfg):
             return cfg
-    for item in registry.list_public():
-        cfg = registry.get_config(item.get('id'))
-        if not usable(cfg):
-            continue
-        prov = str(cfg.get('provider_display') or cfg.get('provider')
-                   or cfg.get('api_type') or '').lower()
-        if 'anthropic' in prov or 'claude' in prov:
-            return cfg
     cfg = registry.get_config(fallback_id) if fallback_id else None
     return cfg if usable(cfg) else None
+
+
+def _catalog_build_prompt(name, df):
+    perfil = _catalog_profile(df)
+    linhas = []
+    for c in perfil:
+        amostras = ', '.join(c['exemplos']) if c['exemplos'] else '(vazio)'
+        linhas.append('- %s (tipo %s, %d valores distintos). Exemplos: %s'
+                      % (c['name'], c['dtype'], c['nunique'], amostras))
+    return (
+        'Você é um catalogador de dados. Abaixo está uma aba de planilha; os nomes '
+        'das colunas podem ser genéricos (ex.: Coluna_2). Com base nos exemplos, '
+        'descreva em português, de forma curta e objetiva, o que cada coluna '
+        'representa, e faça um resumo de 1 linha da aba inteira.\n\n'
+        'Aba: %s\nColunas:\n%s\n\n'
+        'Responda SOMENTE um JSON válido, sem nada fora dele, no formato:\n'
+        '{"_resumo_aba": "<resumo curto>", "colunas": {"<nome exato da coluna>": '
+        '"<descrição curta>"}}\n'
+        'Use exatamente os nomes das colunas como aparecem acima. Não invente colunas.'
+        % (name, '\n'.join(linhas))
+    )
 
 
 def catalog_tables(workspace, table_names, model_config):
     """Usa a IA (uma vez, na catalogação) para descrever cada coluna e cada aba,
     e grava essas descrições nos metadados do Data Formulator (col.description e
-    meta.description). Assim o agente de resposta já recebe o que cada coluna
-    significa e pula as voltas de inspeção. Devolve o que foi gerado."""
+    meta.description). As chamadas rodam em PARALELO (uma por aba), para não
+    estourar o tempo do servidor. Devolve o que foi gerado."""
     from data_formulator.agents.client_utils import Client
+    from concurrent.futures import ThreadPoolExecutor
     client = Client.from_config(model_config)
+    try:
+        client.params.update(num_retries=0, max_retries=0, timeout=120)
+    except Exception:
+        pass
+    log = logging.getLogger('whatsapp')
+
+    prompts = {}
+    for name in table_names:
+        try:
+            prompts[name] = _catalog_build_prompt(name, workspace.read_data_as_df(name))
+        except Exception as exc:
+            log.warning('Catalogacao: falha ao ler aba %r: %s', name, exc)
+            prompts[name] = None
+
+    def _ask(name):
+        prompt = prompts.get(name)
+        if not prompt:
+            return name, {}
+        # 'detailed thinking off' acelera modelos de raciocinio (ex.: NVIDIA
+        # Nemotron); modelos que ignoram a instrucao nao sao afetados.
+        messages = [{'role': 'system', 'content': 'detailed thinking off'},
+                    {'role': 'user', 'content': prompt}]
+        try:
+            resp = client.get_completion(messages, stream=False, reasoning_effort='low')
+            return name, _parse_json_loose(resp.choices[0].message.content)
+        except Exception as exc:
+            log.warning('Catalogacao da aba %r falhou (%s): %s',
+                        name, type(exc).__name__, str(exc)[:500])
+            return name, {}
+
+    respostas = {}
+    workers = max(1, min(8, len(table_names)))
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            for name, dados in ex.map(_ask, table_names):
+                respostas[name] = dados
+    except Exception as exc:
+        log.warning('Catalogacao em paralelo falhou (%s); seguindo sem descricoes.', exc)
+
     resultado = {}
     for name in table_names:
-        df = workspace.read_data_as_df(name)
-        perfil = _catalog_profile(df)
-        linhas = []
-        for c in perfil:
-            amostras = ', '.join(c['exemplos']) if c['exemplos'] else '(vazio)'
-            linhas.append('- %s (tipo %s, %d valores distintos). Exemplos: %s'
-                          % (c['name'], c['dtype'], c['nunique'], amostras))
-        prompt = (
-            'Você é um catalogador de dados. Abaixo está uma aba de planilha; os nomes '
-            'das colunas podem ser genéricos (ex.: Coluna_2). Com base nos exemplos, '
-            'descreva em português, de forma curta e objetiva, o que cada coluna '
-            'representa, e faça um resumo de 1 linha da aba inteira.\n\n'
-            'Aba: %s\nColunas:\n%s\n\n'
-            'Responda SOMENTE um JSON válido, sem nada fora dele, no formato:\n'
-            '{"_resumo_aba": "<resumo curto>", "colunas": {"<nome exato da coluna>": '
-            '"<descrição curta>"}}\n'
-            'Use exatamente os nomes das colunas como aparecem acima. Não invente colunas.'
-            % (name, '\n'.join(linhas))
-        )
-        try:
-            resp = client.get_completion([{'role': 'user', 'content': prompt}],
-                                         stream=False, reasoning_effort='low')
-            texto = resp.choices[0].message.content
-        except Exception:
-            texto = ''
-        dados = _parse_json_loose(texto)
+        dados = respostas.get(name) or {}
         colmap = dados.get('colunas', {}) if isinstance(dados, dict) else {}
         resumo = str(dados.get('_resumo_aba', '') or '') if isinstance(dados, dict) else ''
         meta = workspace.get_table_metadata(name)
