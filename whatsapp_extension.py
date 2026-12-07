@@ -218,9 +218,9 @@ GOOGLE_PANEL = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta 
 <label>Modelo NVIDIA do Chatbot<select name="model_id" required>{% for m in models %}<option value="{{m.id}}">{{m.model}}</option>{% endfor %}</select></label>
 {% if not models %}<p role="alert">Nenhum modelo NVIDIA está configurado. Configure a API NVIDIA no Data Formulator antes de publicar o Chatbot.</p>{% endif %}
 <label>Orientações adicionais<textarea name="rules" maxlength="10000" rows="4"></textarea></label>
-<button name="action" value="catalogar">Catalogar com IA e revisar</button>
+<button name="action" value="catalogar">Publicar e catalogar com IA (recomendado)</button>
 <button name="action" value="publish">Publicar direto (sem catalogar)</button></form>
-<p style="font-size:14px;color:#53677d">A catalogação usa a IA para descrever cada coluna e aba uma vez; você revisa e publica. Isso deixa as respostas do robô mais rápidas e certeiras.</p></section>{% endif %}
+<p style="font-size:14px;color:#53677d">"Publicar e catalogar" publica a planilha na hora e depois a IA descreve cada aba uma por uma (você acompanha o progresso). Isso deixa as respostas do robô mais rápidas e certeiras.</p></section>{% endif %}
 <p>A importação cria uma cópia para consulta; não altera o Google Sheets. Para atualizar os dados, importe novamente. Abas vazias são ignoradas.</p>
 <p>No Render gratuito, esta escolha pode se perder ao reiniciar. Para recarga automática, configure GOOGLE_SPREADSHEET_ID, WHATSAPP_SHEET_NAMES (vazio = todas) e WHATSAPP_RESTORE_FROM_GOOGLE=true nas variáveis do servidor.</p></html>'''
 
@@ -244,6 +244,31 @@ GOOGLE_CATALOG = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><met
 {% endfor %}</section>{% endfor %}
 <button type="submit">Publicar oficialmente para o WhatsApp</button>
 </form></html>'''
+
+
+CATALOG_STEP = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Catalogando</title>
+<style>body{font:16px system-ui;max-width:700px;margin:40px auto;padding:20px;background:#f6f8fb;text-align:center}progress{width:100%;height:22px}button{font:inherit;padding:12px 22px;cursor:pointer;background:#128c7e;color:white;border:none;border-radius:8px;margin-top:16px}.ok{color:#176943;font-size:20px;font-weight:bold}.muted{color:#53677d}a{color:#128c7e}</style></head>
+<body>
+<h1>Catalogando com IA</h1>
+<p><strong>{{done}}</strong> de <strong>{{total}}</strong> abas prontas.</p>
+<progress value="{{done}}" max="{{total}}"></progress>
+{% if current %}<p class="muted">Última aba descrita: {{current}}</p>{% endif %}
+{% if not finished %}
+<p>Processando a próxima aba... não feche esta página.</p>
+<form id="next" method="post" action="/integracoes/whatsapp?source=google">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<input type="hidden" name="action" value="catalogar-passo">
+<input type="hidden" name="revision" value="{{revision}}">
+<input type="hidden" name="idx" value="{{idx}}">
+<button type="submit">Continuar manualmente</button>
+</form>
+<script>setTimeout(function(){var f=document.getElementById('next');if(f){f.submit();}},400);</script>
+{% else %}
+<p class="ok">✅ Catalogação concluída!</p>
+<p class="muted">As descrições já estão valendo pro robô. Comece uma conversa nova no WhatsApp pra sentir o efeito.</p>
+<p><a href="/integracoes/whatsapp?source=google">Voltar ao painel</a></p>
+{% endif %}
+</body></html>'''
 
 
 CHATBOT_HOME = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -514,26 +539,17 @@ def install(app):
                             return nomes
 
                         if action == 'catalogar':
-                            # Importa num staging PERSISTENTE, cataloga com a IA e
-                            # mostra a página de revisão. Só publica depois do "ok".
-                            import uuid as _uuid
-                            staging_id = _uuid.uuid4().hex
-                            staging = root / 'catalog-staging' / staging_id
-                            staging.mkdir(parents=True, exist_ok=True)
-                            workspace = Workspace(identity_id='whatsapp:catalog', workspace_path=staging)
-                            imported = _importar(workspace)
-                            cat_cfg = catalog_model_config(model_registry, model_id)
-                            if not cat_cfg:
-                                raise ValueError('Catalogação indisponível: nenhum modelo de IA registrado.')
-                            catalog_tables(workspace, imported, cat_cfg)
-                            tdata = []
-                            for i, nm in enumerate(workspace.list_tables()):
-                                m = workspace.get_table_metadata(nm)
-                                cols = [{'j': j, 'name': col.name, 'desc': col.description or ''}
-                                        for j, col in enumerate(m.columns)]
-                                tdata.append({'i': i, 'name': nm, 'resumo': m.description or '', 'colunas': cols})
-                            return render_template_string(GOOGLE_CATALOG, csrf=csrf, book_id=book_id,
-                                staging_id=staging_id, model_id=model_id, rules=rules, tables=tdata)
+                            # Publica JÁ (o robô funciona na hora) e depois cataloga
+                            # aba por aba na página — uma por requisição, sem estourar
+                            # o tempo do servidor. Cada aba catalogada já vale pro robô.
+                            import tempfile
+                            with tempfile.TemporaryDirectory(prefix='df-google-import-') as staging:
+                                workspace = Workspace(identity_id='whatsapp:google-editor', workspace_path=Path(staging))
+                                imported = _importar(workspace)
+                                cfg_pub = publish(root, Path(staging), imported, model_id, rules)
+                            return render_template_string(CATALOG_STEP, csrf=csrf,
+                                revision=cfg_pub['revision'], total=len(cfg_pub.get('tables') or imported),
+                                done=0, idx=0, finished=False, current='')
                         # publish direto (sem catalogar): caminho antigo, staging temporário
                         import tempfile
                         with tempfile.TemporaryDirectory(prefix='df-google-import-') as staging:
@@ -574,6 +590,32 @@ def install(app):
                     import shutil as _shutil
                     _shutil.rmtree(staging, ignore_errors=True)
                     return redirect('/integracoes/whatsapp')
+                elif action == 'catalogar-passo':
+                    # Cataloga UMA aba da planilha já publicada e salva na hora.
+                    # A página chama de novo pra próxima, uma por vez.
+                    from data_formulator.datalake.workspace import Workspace
+                    config = read_config(root)
+                    revision = config['revision']
+                    nomes = config.get('tables') or []
+                    snapshot = root / 'snapshots' / revision
+                    if not nomes or not snapshot.exists():
+                        raise ValueError('Catalogação: publique a planilha primeiro.')
+                    try:
+                        idx = int(request.form.get('idx', '0'))
+                    except ValueError:
+                        idx = 0
+                    total = len(nomes)
+                    current = ''
+                    if 0 <= idx < total:
+                        workspace = Workspace(identity_id='whatsapp:catalog', workspace_path=snapshot)
+                        cat_cfg = catalog_model_config(model_registry, config.get('model_id', ''))
+                        if cat_cfg:
+                            catalog_tables(workspace, [nomes[idx]], cat_cfg)
+                        current = nomes[idx]
+                    done = min(idx + 1, total)
+                    finished = done >= total
+                    return render_template_string(CATALOG_STEP, csrf=csrf, revision=revision,
+                        total=total, done=done, idx=done, finished=finished, current=current)
                 else:
                     raise ValueError('Escolha buscar, abrir ou importar a planilha.')
             except Exception as exc:

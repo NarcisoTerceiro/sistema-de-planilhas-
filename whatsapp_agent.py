@@ -266,13 +266,22 @@ def _catalog_build_prompt(name, df):
     )
 
 
+def _catalog_is_transient(exc):
+    """Erro temporário do provedor (ex.: 502 do gateway da NVIDIA): vale repetir."""
+    t = str(exc).lower()
+    return any(k in t for k in ('502', 'bad gateway', 'badgateway', '503',
+                                'service unavailable', 'overloaded', 'timeout',
+                                'timed out', 'temporarily', 'upstream'))
+
+
 def catalog_tables(workspace, table_names, model_config):
     """Usa a IA (uma vez, na catalogação) para descrever cada coluna e cada aba,
     e grava essas descrições nos metadados do Data Formulator (col.description e
-    meta.description). As chamadas rodam em PARALELO (uma por aba), para não
-    estourar o tempo do servidor. Devolve o que foi gerado."""
+    meta.description). Processa ABA POR ABA (uma de cada vez), com algumas
+    tentativas em erro temporário (ex.: 502 do provedor). Abas que falharem ficam
+    sem descrição — você preenche na revisão. Devolve o que foi gerado."""
     from data_formulator.agents.client_utils import Client
-    from concurrent.futures import ThreadPoolExecutor
+    import time as _time
     client = Client.from_config(model_config)
     try:
         client.params.update(num_retries=0, max_retries=0, timeout=120)
@@ -280,42 +289,32 @@ def catalog_tables(workspace, table_names, model_config):
         pass
     log = logging.getLogger('whatsapp')
 
-    prompts = {}
-    for name in table_names:
-        try:
-            prompts[name] = _catalog_build_prompt(name, workspace.read_data_as_df(name))
-        except Exception as exc:
-            log.warning('Catalogacao: falha ao ler aba %r: %s', name, exc)
-            prompts[name] = None
-
-    def _ask(name):
-        prompt = prompts.get(name)
-        if not prompt:
-            return name, {}
-        # 'detailed thinking off' acelera modelos de raciocinio (ex.: NVIDIA
-        # Nemotron); modelos que ignoram a instrucao nao sao afetados.
-        messages = [{'role': 'system', 'content': 'detailed thinking off'},
-                    {'role': 'user', 'content': prompt}]
-        try:
-            resp = client.get_completion(messages, stream=False, reasoning_effort='low')
-            return name, _parse_json_loose(resp.choices[0].message.content)
-        except Exception as exc:
-            log.warning('Catalogacao da aba %r falhou (%s): %s',
-                        name, type(exc).__name__, str(exc)[:500])
-            return name, {}
-
-    respostas = {}
-    workers = max(1, min(8, len(table_names)))
-    try:
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            for name, dados in ex.map(_ask, table_names):
-                respostas[name] = dados
-    except Exception as exc:
-        log.warning('Catalogacao em paralelo falhou (%s); seguindo sem descricoes.', exc)
-
     resultado = {}
     for name in table_names:
-        dados = respostas.get(name) or {}
+        dados = {}
+        try:
+            prompt = _catalog_build_prompt(name, workspace.read_data_as_df(name))
+        except Exception as exc:
+            log.warning('Catalogacao: falha ao ler aba %r: %s', name, exc)
+            prompt = None
+        if prompt:
+            # 'detailed thinking off' acelera modelos de raciocinio (ex.: Nemotron).
+            messages = [{'role': 'system', 'content': 'detailed thinking off'},
+                        {'role': 'user', 'content': prompt}]
+            for tentativa in range(3):
+                try:
+                    resp = client.get_completion(messages, stream=False, reasoning_effort='low')
+                    dados = _parse_json_loose(resp.choices[0].message.content)
+                    break
+                except Exception as exc:
+                    transiente = _catalog_is_transient(exc)
+                    log.warning('Catalogacao da aba %r falhou (%s, tentativa %d/3%s): %s',
+                                name, type(exc).__name__, tentativa + 1,
+                                ', temporario' if transiente else '', str(exc)[:300])
+                    if tentativa < 2 and transiente:
+                        _time.sleep(2 * (tentativa + 1))
+                        continue
+                    break
         colmap = dados.get('colunas', {}) if isinstance(dados, dict) else {}
         resumo = str(dados.get('_resumo_aba', '') or '') if isinstance(dados, dict) else ''
         meta = workspace.get_table_metadata(name)
