@@ -201,6 +201,109 @@ def table_text(df):
     return '\n\n'.join(lines)
 
 
+def _catalog_profile(df, max_cols=80, sample_n=10):
+    """Perfil compacto de uma tabela para a IA catalogar: nome, tipo, nº de
+    valores distintos e alguns exemplos de cada coluna."""
+    out = []
+    for col in list(df.columns)[:max_cols]:
+        serie = df[col]
+        try:
+            exemplos = list(dict.fromkeys(serie.dropna().astype(str).tolist()))[:sample_n]
+            nunique = int(serie.nunique(dropna=True))
+        except Exception:
+            exemplos, nunique = [], 0
+        exemplos = [e[:60] for e in exemplos]
+        out.append({'name': str(col), 'dtype': str(serie.dtype),
+                    'nunique': nunique, 'exemplos': exemplos})
+    return out
+
+
+def _parse_json_loose(text):
+    """Extrai um objeto JSON do texto da IA, tolerando cercas de código."""
+    text = str(text or '').strip()
+    match = re.search(r'\{.*\}', text, re.S)
+    if not match:
+        return {}
+    try:
+        return json.loads(match.group(0))
+    except Exception:
+        return {}
+
+
+def catalog_model_config(registry, fallback_id=''):
+    """Escolhe o modelo que CATALOGA (roda uma vez, na publicação). Prefere um
+    Claude/Anthropic (ex.: via Cosmos), que descreve melhor; usa o modelo de
+    publicação como reserva. WHATSAPP_CATALOG_MODEL_ID força um específico."""
+    def usable(cfg):
+        return bool(cfg) and all(cfg.get(k) for k in ('endpoint', 'model'))
+    wanted = os.environ.get('WHATSAPP_CATALOG_MODEL_ID', '').strip()
+    if wanted:
+        cfg = registry.get_config(wanted)
+        if usable(cfg):
+            return cfg
+    for item in registry.list_public():
+        cfg = registry.get_config(item.get('id'))
+        if not usable(cfg):
+            continue
+        prov = str(cfg.get('provider_display') or cfg.get('provider')
+                   or cfg.get('api_type') or '').lower()
+        if 'anthropic' in prov or 'claude' in prov:
+            return cfg
+    cfg = registry.get_config(fallback_id) if fallback_id else None
+    return cfg if usable(cfg) else None
+
+
+def catalog_tables(workspace, table_names, model_config):
+    """Usa a IA (uma vez, na catalogação) para descrever cada coluna e cada aba,
+    e grava essas descrições nos metadados do Data Formulator (col.description e
+    meta.description). Assim o agente de resposta já recebe o que cada coluna
+    significa e pula as voltas de inspeção. Devolve o que foi gerado."""
+    from data_formulator.agents.client_utils import Client
+    client = Client.from_config(model_config)
+    resultado = {}
+    for name in table_names:
+        df = workspace.read_data_as_df(name)
+        perfil = _catalog_profile(df)
+        linhas = []
+        for c in perfil:
+            amostras = ', '.join(c['exemplos']) if c['exemplos'] else '(vazio)'
+            linhas.append('- %s (tipo %s, %d valores distintos). Exemplos: %s'
+                          % (c['name'], c['dtype'], c['nunique'], amostras))
+        prompt = (
+            'Você é um catalogador de dados. Abaixo está uma aba de planilha; os nomes '
+            'das colunas podem ser genéricos (ex.: Coluna_2). Com base nos exemplos, '
+            'descreva em português, de forma curta e objetiva, o que cada coluna '
+            'representa, e faça um resumo de 1 linha da aba inteira.\n\n'
+            'Aba: %s\nColunas:\n%s\n\n'
+            'Responda SOMENTE um JSON válido, sem nada fora dele, no formato:\n'
+            '{"_resumo_aba": "<resumo curto>", "colunas": {"<nome exato da coluna>": '
+            '"<descrição curta>"}}\n'
+            'Use exatamente os nomes das colunas como aparecem acima. Não invente colunas.'
+            % (name, '\n'.join(linhas))
+        )
+        try:
+            resp = client.get_completion([{'role': 'user', 'content': prompt}],
+                                         stream=False, reasoning_effort='low')
+            texto = resp.choices[0].message.content
+        except Exception:
+            texto = ''
+        dados = _parse_json_loose(texto)
+        colmap = dados.get('colunas', {}) if isinstance(dados, dict) else {}
+        resumo = str(dados.get('_resumo_aba', '') or '') if isinstance(dados, dict) else ''
+        meta = workspace.get_table_metadata(name)
+        if resumo:
+            meta.description = resumo
+        for col in meta.columns:
+            desc = colmap.get(col.name)
+            if desc:
+                col.description = str(desc)
+        workspace.add_table_metadata(meta)
+        resultado[name] = {'resumo': meta.description or '',
+                           'colunas': [{'name': col.name, 'desc': col.description or ''}
+                                       for col in meta.columns]}
+    return resultado
+
+
 def read_config(root):
     try:
         config = json.loads((Path(root) / 'config.json').read_text(encoding='utf-8'))

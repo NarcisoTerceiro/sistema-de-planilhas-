@@ -14,7 +14,9 @@ import requests
 from flask import request, Response, jsonify, render_template_string, session, redirect, url_for
 
 from whatsapp_store import Store
-from whatsapp_agent import ask, split_text, publish, read_config, phone_key, restore_from_google, model_is_provider
+from whatsapp_agent import (ask, split_text, publish, read_config, phone_key,
+                            restore_from_google, model_is_provider,
+                            catalog_tables, catalog_model_config)
 
 log = logging.getLogger('whatsapp')
 
@@ -215,9 +217,33 @@ GOOGLE_PANEL = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta 
 {% for t in tabs %}<label><input type="checkbox" name="tabs" value="{{t.id}}" checked> {{t.name}}</label>{% endfor %}
 <label>Modelo NVIDIA do Chatbot<select name="model_id" required>{% for m in models %}<option value="{{m.id}}">{{m.model}}</option>{% endfor %}</select></label>
 {% if not models %}<p role="alert">Nenhum modelo NVIDIA está configurado. Configure a API NVIDIA no Data Formulator antes de publicar o Chatbot.</p>{% endif %}
-<label>Orientações adicionais<textarea name="rules" maxlength="10000" rows="4"></textarea></label><button name="action" value="publish">Importar e publicar para WhatsApp</button></form></section>{% endif %}
+<label>Orientações adicionais<textarea name="rules" maxlength="10000" rows="4"></textarea></label>
+<button name="action" value="catalogar">Catalogar com IA e revisar</button>
+<button name="action" value="publish">Publicar direto (sem catalogar)</button></form>
+<p style="font-size:14px;color:#53677d">A catalogação usa a IA para descrever cada coluna e aba uma vez; você revisa e publica. Isso deixa as respostas do robô mais rápidas e certeiras.</p></section>{% endif %}
 <p>A importação cria uma cópia para consulta; não altera o Google Sheets. Para atualizar os dados, importe novamente. Abas vazias são ignoradas.</p>
 <p>No Render gratuito, esta escolha pode se perder ao reiniciar. Para recarga automática, configure GOOGLE_SPREADSHEET_ID, WHATSAPP_SHEET_NAMES (vazio = todas) e WHATSAPP_RESTORE_FROM_GOOGLE=true nas variáveis do servidor.</p></html>'''
+
+
+GOOGLE_CATALOG = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Revisar catalogação</title>
+<style>body{font:16px system-ui;max-width:850px;margin:30px auto;padding:20px;background:#f6f8fb}section{background:white;padding:20px;margin:18px 0;border-radius:10px}label{display:block;margin:10px 0;font-weight:600}input[type=text],textarea{width:100%;font:inherit;padding:8px;box-sizing:border-box;font-weight:400}textarea{min-height:48px}button{font:inherit;padding:12px 22px;cursor:pointer;background:#128c7e;color:white;border:none;border-radius:8px}.col{margin:8px 0;padding:10px;background:#f6f8fb;border-radius:6px}.cn{font-family:monospace;font-weight:bold;display:block;margin-bottom:4px}</style>
+<a href="/integracoes/whatsapp?source=google">Voltar</a><h1>Revisar catalogação da IA</h1>
+<p>A IA leu os dados e descreveu cada aba e cada coluna. Confira, ajuste o que quiser e publique. Essas descrições ajudam o robô a responder mais rápido e certo.</p>
+<form method="post" action="/integracoes/whatsapp?source=google">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<input type="hidden" name="action" value="publicar-catalogo">
+<input type="hidden" name="staging_id" value="{{staging_id}}">
+<input type="hidden" name="book_id" value="{{book_id}}">
+<input type="hidden" name="model_id" value="{{model_id}}">
+<input type="hidden" name="rules" value="{{rules}}">
+{% for t in tables %}<section>
+<h2>Aba: {{t.name}}</h2>
+<label>Resumo da aba<textarea name="T_{{t.i}}">{{t.resumo}}</textarea></label>
+{% for c in t.colunas %}<div class="col"><span class="cn">{{c.name}}</span>
+<input type="text" name="C_{{t.i}}_{{c.j}}" value="{{c.desc}}" maxlength="500" placeholder="descrição da coluna"></div>
+{% endfor %}</section>{% endfor %}
+<button type="submit">Publicar oficialmente para o WhatsApp</button>
+</form></html>'''
 
 
 CHATBOT_HOME = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -451,7 +477,7 @@ def install(app):
                             books.append({'id': match.group(1), 'name': node.name})
                     if not books:
                         message = 'Nenhuma planilha encontrada. Compartilhe uma planilha com o client_email da conta de serviço.'
-                elif action in ('open', 'publish'):
+                elif action in ('open', 'publish', 'catalogar'):
                     if not re.fullmatch(r'[A-Za-z0-9_-]{5,200}', book_id):
                         raise ValueError('Informe somente o ID da planilha, não o link completo.')
                     loader = GoogleSheetsDataLoader({'spreadsheet_id': book_id})
@@ -460,7 +486,7 @@ def install(app):
                         raise ValueError('Planilha não encontrada para essa conta de serviço.')
                     nodes = loader.ls(parents[0].path)
                     tabs = [{'id': n.metadata['_source_name'], 'name': n.name} for n in nodes]
-                    if action == 'publish':
+                    if action in ('publish', 'catalogar'):
                         model_id = request.form.get('model_id', '')
                         rules = request.form.get('rules', '')
                         selected = set(request.form.getlist('tabs'))
@@ -469,32 +495,93 @@ def install(app):
                         model_config = model_registry.get_config(model_id)
                         if not model_config or not model_is_provider(model_config, 'nvidia') or len(rules) > 10000:
                             raise ValueError('Selecione um modelo NVIDIA para o Chatbot e confira as orientações.')
-                        import tempfile
                         from data_formulator.datalake.workspace import Workspace
-                        with tempfile.TemporaryDirectory(prefix='df-google-import-') as staging:
-                            workspace = Workspace(identity_id='whatsapp:google-editor', workspace_path=Path(staging))
-                            imported = []
+
+                        def _importar(ws):
+                            nomes = []
                             for node in nodes:
                                 if node.metadata['_source_name'] not in selected:
                                     continue
                                 table = loader.fetch_data_as_arrow(node.metadata['_source_name'])
                                 if table.num_columns == 0 or table.num_rows == 0:
                                     continue
-                                meta = workspace.write_parquet_from_arrow(table, node.name)
+                                meta = ws.write_parquet_from_arrow(table, node.name)
                                 meta.description = node.metadata.get('description', '')
-                                workspace.add_table_metadata(meta)
-                                imported.append(meta.name)
-                            if not imported:
+                                ws.add_table_metadata(meta)
+                                nomes.append(meta.name)
+                            if not nomes:
                                 raise ValueError('As abas selecionadas estão vazias.')
+                            return nomes
+
+                        if action == 'catalogar':
+                            # Importa num staging PERSISTENTE, cataloga com a IA e
+                            # mostra a página de revisão. Só publica depois do "ok".
+                            import uuid as _uuid
+                            staging_id = _uuid.uuid4().hex
+                            staging = root / 'catalog-staging' / staging_id
+                            staging.mkdir(parents=True, exist_ok=True)
+                            workspace = Workspace(identity_id='whatsapp:catalog', workspace_path=staging)
+                            imported = _importar(workspace)
+                            cat_cfg = catalog_model_config(model_registry, model_id)
+                            if not cat_cfg:
+                                raise ValueError('Catalogação indisponível: nenhum modelo de IA registrado.')
+                            catalog_tables(workspace, imported, cat_cfg)
+                            tdata = []
+                            for i, nm in enumerate(workspace.list_tables()):
+                                m = workspace.get_table_metadata(nm)
+                                cols = [{'j': j, 'name': col.name, 'desc': col.description or ''}
+                                        for j, col in enumerate(m.columns)]
+                                tdata.append({'i': i, 'name': nm, 'resumo': m.description or '', 'colunas': cols})
+                            return render_template_string(GOOGLE_CATALOG, csrf=csrf, book_id=book_id,
+                                staging_id=staging_id, model_id=model_id, rules=rules, tables=tdata)
+                        # publish direto (sem catalogar): caminho antigo, staging temporário
+                        import tempfile
+                        with tempfile.TemporaryDirectory(prefix='df-google-import-') as staging:
+                            workspace = Workspace(identity_id='whatsapp:google-editor', workspace_path=Path(staging))
+                            imported = _importar(workspace)
                             publish(root, Path(staging), imported, model_id, rules)
                         return redirect('/integracoes/whatsapp')
+                elif action == 'publicar-catalogo':
+                    # Vem da página de revisão: aplica as descrições (editadas por
+                    # você) no staging já catalogado e publica oficialmente.
+                    from data_formulator.datalake.workspace import Workspace
+                    staging_id = request.form.get('staging_id', '').strip()
+                    if not re.fullmatch(r'[0-9a-f]{32}', staging_id):
+                        raise ValueError('Catalogação inválida. Refaça a catalogação.')
+                    staging = root / 'catalog-staging' / staging_id
+                    if not staging.exists():
+                        raise ValueError('Catalogação expirada ou já publicada. Refaça a catalogação.')
+                    model_id = request.form.get('model_id', '')
+                    rules = request.form.get('rules', '')
+                    model_config = model_registry.get_config(model_id)
+                    if not model_config or not model_is_provider(model_config, 'nvidia') or len(rules) > 10000:
+                        raise ValueError('Selecione um modelo NVIDIA para o Chatbot e confira as orientações.')
+                    workspace = Workspace(identity_id='whatsapp:catalog', workspace_path=staging)
+                    nomes = workspace.list_tables()
+                    if not nomes:
+                        raise ValueError('Catalogação vazia. Refaça a catalogação.')
+                    for i, nm in enumerate(nomes):
+                        meta = workspace.get_table_metadata(nm)
+                        tdesc = request.form.get('T_%d' % i)
+                        if tdesc is not None:
+                            meta.description = tdesc.strip()[:2000]
+                        for j, col in enumerate(meta.columns):
+                            cdesc = request.form.get('C_%d_%d' % (i, j))
+                            if cdesc is not None:
+                                col.description = cdesc.strip()[:500]
+                        workspace.add_table_metadata(meta)
+                    publish(root, staging, nomes, model_id, rules)
+                    import shutil as _shutil
+                    _shutil.rmtree(staging, ignore_errors=True)
+                    return redirect('/integracoes/whatsapp')
                 else:
                     raise ValueError('Escolha buscar, abrir ou importar a planilha.')
             except Exception as exc:
                 log_failure('Importação Google no painel', exc)
                 # Mensagens do conector são próprias, sem chaves ou conteúdo de células.
-                safe_errors = ('Informe somente', 'Selecione ao menos', 'Confira o modelo', 'As abas selecionadas',
-                               'Planilha não encontrada', 'Confira GOOGLE_SERVICE_ACCOUNT_FILE', 'O JSON não é',
+                safe_errors = ('Informe somente', 'Selecione ao menos', 'Selecione um modelo', 'Confira o modelo',
+                               'As abas selecionadas', 'Catalogação', 'Planilha não encontrada',
+                               'Confira GOOGLE_SERVICE_ACCOUNT_FILE', 'O JSON não é',
                                'Google recusou', 'Falha de conexão')
                 message = str(exc) if isinstance(exc, ValueError) and str(exc).startswith(safe_errors) else 'Não foi possível importar. Confira o JSON, compartilhamento e as APIs Google Sheets e Drive; veja o diagnóstico no terminal.'
         return render_template_string(GOOGLE_PANEL, csrf=csrf, books=books, tabs=tabs,
