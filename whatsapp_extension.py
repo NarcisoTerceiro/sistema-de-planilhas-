@@ -19,6 +19,9 @@ from whatsapp_agent import (ask, split_text, publish, read_config, phone_key,
                             catalog_tables, catalog_model_config, auto_catalog_if_needed)
 
 log = logging.getLogger('whatsapp')
+# Garante que as mensagens INFO do WhatsApp (ex.: auto-catalogação) apareçam no log
+# do host, mesmo que o nível raiz esteja em WARNING.
+log.setLevel(logging.INFO)
 
 
 def log_failure(stage, exc):
@@ -119,7 +122,7 @@ def send_typing(message_id):
                'message_id': message_id, 'typing_indicator': {'type': 'text'}}
     try:
         requests.post(f'https://graph.facebook.com/{version}/{phone_id}/messages',
-                      headers={'Authorization': f'Bearer {token}'}, json=payload, timeout=15)
+                      headers={'Authorization': f'Bearer {token}'}, json=payload, timeout=10)
     except Exception:
         pass
 
@@ -167,8 +170,10 @@ class Worker:
             parar_digitando = threading.Event()
 
             def _manter_digitando():
+                # Reenvia a cada 12s porque o indicador da Meta expira em ~25s.
+                # Margem folgada pra nunca abrir brecha (o "digitando" sumir).
                 send_typing(job['id'])
-                while not parar_digitando.wait(20):
+                while not parar_digitando.wait(12):
                     send_typing(job['id'])
 
             threading.Thread(target=_manter_digitando, name='whatsapp-typing', daemon=True).start()

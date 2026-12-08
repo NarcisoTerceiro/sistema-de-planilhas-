@@ -353,18 +353,21 @@ def auto_catalog_if_needed(root):
     from data_formulator.datalake.workspace import Workspace
     from data_formulator.model_registry import model_registry
     log = logging.getLogger('whatsapp')
+    log.info('Auto-catalogacao: verificando se a planilha publicada precisa de descricoes...')
     try:
         config = read_config(Path(root))
     except Exception:
+        log.info('Auto-catalogacao: ainda nao ha planilha publicada; nada a catalogar.')
         return
     revision = config.get('revision')
     nomes = config.get('tables') or []
     snapshot = Path(root) / 'snapshots' / str(revision)
     if not revision or not nomes or not snapshot.exists():
+        log.info('Auto-catalogacao: publicacao incompleta (sem snapshot ou abas); nada a fazer.')
         return
     workspace = Workspace(identity_id='whatsapp:autocatalog', workspace_path=snapshot)
     if not _needs_catalog(workspace, nomes):
-        log.info('Auto-catalogacao: planilha ja catalogada; nada a fazer.')
+        log.info('Auto-catalogacao: planilha ja catalogada (%d abas); nada a fazer.', len(nomes))
         return
     cat_cfg = catalog_model_config(model_registry, config.get('model_id', ''))
     if not cat_cfg:
