@@ -104,6 +104,26 @@ def send_text(sender, text, reply_to=None):
     return messages[0]['id']
 
 
+def send_typing(message_id):
+    """Mostra o indicador 'digitando...' para o usuário no WhatsApp enquanto a IA
+    analisa. Dura ~25s na Meta, então precisa ser reenviado para continuar. Também
+    marca a mensagem como lida. Nunca quebra o fluxo: se falhar (token, versão da
+    API antiga, etc.), apenas não mostra o indicador. Requer uma versão recente do
+    WHATSAPP_GRAPH_VERSION (v23.0 ou mais nova)."""
+    token = os.environ.get('WHATSAPP_ACCESS_TOKEN')
+    version = os.environ.get('WHATSAPP_GRAPH_VERSION')
+    phone_id = os.environ.get('WHATSAPP_PHONE_NUMBER_ID')
+    if not (token and version and phone_id and message_id):
+        return
+    payload = {'messaging_product': 'whatsapp', 'status': 'read',
+               'message_id': message_id, 'typing_indicator': {'type': 'text'}}
+    try:
+        requests.post(f'https://graph.facebook.com/{version}/{phone_id}/messages',
+                      headers={'Authorization': f'Bearer {token}'}, json=payload, timeout=15)
+    except Exception:
+        pass
+
+
 class Worker:
     def __init__(self, app, root, store):
         self.app, self.root, self.store = app, Path(root), store
@@ -141,6 +161,17 @@ class Worker:
             self.store.mark_job(job['id'], 'expired', 'Mensagem fora da janela de resposta')
             return
         if job['status'] != 'ready':
+            # Mostra "digitando..." para o usuário enquanto a IA analisa. O
+            # indicador da Meta expira em ~25s, então uma thread o reenvia a cada
+            # 20s até a resposta ficar pronta (ou dar erro).
+            parar_digitando = threading.Event()
+
+            def _manter_digitando():
+                send_typing(job['id'])
+                while not parar_digitando.wait(20):
+                    send_typing(job['id'])
+
+            threading.Thread(target=_manter_digitando, name='whatsapp-typing', daemon=True).start()
             try:
                 if env_true('WHATSAPP_RESTORE_FROM_GOOGLE'):
                     restore_from_google(self.root)
@@ -157,6 +188,8 @@ class Worker:
                 created = self.store.error_reply(job['id'], notice)
                 if created:
                     job['error'] = 'A análise não concluiu; enviada uma orientação ao usuário.'
+            finally:
+                parar_digitando.set()
         for part in self.store.pending_parts(job['id']):
             self.store.mark_part(job['id'], part['seq'], 'sending')
             try:
