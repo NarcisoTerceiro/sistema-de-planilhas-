@@ -16,7 +16,7 @@ from flask import request, Response, jsonify, render_template_string, session, r
 from whatsapp_store import Store
 from whatsapp_agent import (ask, split_text, publish, read_config, phone_key,
                             restore_from_google, model_is_provider,
-                            catalog_tables, catalog_model_config)
+                            catalog_tables, catalog_model_config, auto_catalog_if_needed)
 
 log = logging.getLogger('whatsapp')
 
@@ -739,6 +739,17 @@ def install(app):
         log.info('Conector Google e módulos do Data Formulator carregados no startup.')
     except Exception:
         log.exception('Falha ao pré-carregar módulos no startup')
+    # Auto-catalogação: se a planilha publicada perdeu as descrições (ex.: o disco
+    # do host limpou e reimportou o cru), recataloga sozinho em segundo plano. Assim
+    # a velocidade não se perde a cada reinício. Desligue com WHATSAPP_AUTO_CATALOG=false.
+    def _auto_catalog():
+        if os.environ.get('WHATSAPP_AUTO_CATALOG', 'true').strip().lower() == 'false':
+            return
+        try:
+            auto_catalog_if_needed(root)
+        except Exception as exc:
+            log_failure('Auto-catalogação no startup', exc)
+
     if env_true('WHATSAPP_RESTORE_FROM_GOOGLE'):
         def restore_on_startup():
             try:
@@ -746,10 +757,15 @@ def install(app):
                 log.info('Dados do WhatsApp disponíveis a partir do Google Sheets.')
             except Exception as exc:
                 log_failure('Restauração do Google pendente', exc)
+            _auto_catalog()  # recataloga depois da restauração, se faltarem descrições
 
         # Não bloqueia o início do Gunicorn enquanto baixa e publica as abas.
         # A rotina continua lendo as mesmas abas e usando os mesmos dados.
         threading.Thread(target=restore_on_startup, name='whatsapp-google-restore', daemon=True).start()
+    else:
+        # Sem restauração automática: ainda assim recataloga se já houver publicação
+        # sem descrições (ex.: alguém publicou direto, sem catalogar).
+        threading.Thread(target=_auto_catalog, name='whatsapp-autocatalog', daemon=True).start()
     if enabled and os.environ.get('WHATSAPP_START_WORKER', 'true').lower() == 'true':
         worker.start()
     return worker

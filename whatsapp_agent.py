@@ -331,6 +331,63 @@ def catalog_tables(workspace, table_names, model_config):
     return resultado
 
 
+def _needs_catalog(workspace, table_names):
+    """True se NENHUMA coluna tem descrição (planilha ainda não catalogada)."""
+    for name in table_names:
+        try:
+            meta = workspace.get_table_metadata(name)
+        except Exception:
+            continue
+        for col in meta.columns:
+            if (col.description or '').strip():
+                return False
+    return True
+
+
+def auto_catalog_if_needed(root):
+    """Na inicialização/restauração: se a planilha publicada ainda NÃO tem
+    descrições (ex.: o disco do host limpou e reimportou o cru), recataloga
+    sozinho, aba por aba, em segundo plano. A conversa pega as descrições novas
+    automaticamente (via snapshot_fingerprint), sem /reiniciar. Se já estiver
+    catalogada, não faz nada."""
+    from data_formulator.datalake.workspace import Workspace
+    from data_formulator.model_registry import model_registry
+    log = logging.getLogger('whatsapp')
+    try:
+        config = read_config(Path(root))
+    except Exception:
+        return
+    revision = config.get('revision')
+    nomes = config.get('tables') or []
+    snapshot = Path(root) / 'snapshots' / str(revision)
+    if not revision or not nomes or not snapshot.exists():
+        return
+    workspace = Workspace(identity_id='whatsapp:autocatalog', workspace_path=snapshot)
+    if not _needs_catalog(workspace, nomes):
+        log.info('Auto-catalogacao: planilha ja catalogada; nada a fazer.')
+        return
+    cat_cfg = catalog_model_config(model_registry, config.get('model_id', ''))
+    if not cat_cfg:
+        log.warning('Auto-catalogacao: nenhum modelo de IA disponivel.')
+        return
+    total = len(nomes)
+    log.info('Auto-catalogacao: descricoes ausentes; catalogando %d abas em segundo plano.', total)
+    concluidas = 0
+    for nome in nomes:
+        try:
+            resultado = catalog_tables(workspace, [nome], cat_cfg)
+            info = resultado.get(nome, {})
+            tem_desc = any((c.get('desc') or '').strip() for c in info.get('colunas', []))
+            if tem_desc:
+                concluidas += 1
+                log.info('Auto-catalogacao: aba %r descrita (%d/%d).', nome, concluidas, total)
+            else:
+                log.warning('Auto-catalogacao: aba %r ficou sem descricao.', nome)
+        except Exception as exc:
+            log.warning('Auto-catalogacao: aba %r falhou: %s', nome, exc)
+    log.info('Auto-catalogacao concluida: %d de %d abas concluidas.', concluidas, total)
+
+
 def read_config(root):
     try:
         config = json.loads((Path(root) / 'config.json').read_text(encoding='utf-8'))
@@ -451,6 +508,23 @@ def resolve_primary_model(registry, wanted):
     return None, 'nenhum', registrados
 
 
+def snapshot_fingerprint(snapshot_dir):
+    """Marca o estado do snapshot (inclui as descrições da catalogação). Muda
+    quando a catalogação atualiza os metadados, MESMO sem trocar a revisão. Assim
+    a conversa detecta a mudança e recopia os dados novos sozinha, sem precisar de
+    /reiniciar."""
+    latest = 0.0
+    try:
+        for p in Path(snapshot_dir).rglob('*'):
+            try:
+                latest = max(latest, p.stat().st_mtime)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return '%.3f' % latest
+
+
 def prepare_conversation(root, key, revision, expired=False, reset=False):
     """Troca a geração da conversa sem precisar excluir pastas em uso."""
     parent = Path(root) / 'conversations'
@@ -463,8 +537,10 @@ def prepare_conversation(root, key, revision, expired=False, reset=False):
             current = parent / name
     except FileNotFoundError:
         pass
+    fingerprint = snapshot_fingerprint(Path(root) / 'snapshots' / revision)
     try:
-        matches = (current / 'published_revision.txt').read_text(encoding='utf-8') == revision
+        matches = ((current / 'published_revision.txt').read_text(encoding='utf-8') == revision
+                   and (current / 'catalog_fingerprint.txt').read_text(encoding='utf-8') == fingerprint)
     except FileNotFoundError:
         matches = False
     if matches and not expired and not reset:
@@ -474,6 +550,7 @@ def prepare_conversation(root, key, revision, expired=False, reset=False):
     try:
         shutil.copytree(Path(root) / 'snapshots' / revision, target)
         (target / 'published_revision.txt').write_text(revision, encoding='utf-8')
+        (target / 'catalog_fingerprint.txt').write_text(fingerprint, encoding='utf-8')
         temporary.write_text(target.name, encoding='utf-8')
         os.replace(temporary, pointer)
     except Exception:
