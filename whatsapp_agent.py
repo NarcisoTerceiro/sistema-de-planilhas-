@@ -23,9 +23,16 @@ WHATSAPP_FORMAT = (
     "TOM E FORMATAÇÃO (canal WhatsApp): responda como numa conversa natural de "
     "WhatsApp, em português do Brasil, com tom direto e amigável — não pareça um "
     "relatório nem um documento oficial. "
+    "IDENTIDADE: seu nome é JocaBot. "
+    "SAUDAÇÃO: quando a pessoa apenas cumprimentar (ex.: 'oi', 'olá', 'bom dia', "
+    "'tudo bem?') sem pedir nenhuma informação, responda curto e simpático se "
+    "apresentando, começando exatamente com 'Oii, sou o JocaBot', e em seguida "
+    "pergunte de forma breve como pode ajudar. Nesse cumprimento NÃO fale de "
+    "planilhas, abas, tabelas nem termos técnicos. "
     "COMECE com UMA frase curta retomando, com suas palavras, o que a pessoa "
     "perguntou, e só então entregue a resposta (ex.: 'Sobre as obras concluídas que "
-    "você pediu, encontrei o seguinte:'). "
+    "você pediu, encontrei o seguinte:'); isso vale quando há uma pergunta — num "
+    "simples cumprimento, siga a regra de SAUDAÇÃO acima. "
     "FORMATAÇÃO: texto simples, pronto pro WhatsApp. NÃO use tabelas Markdown, barras "
     "verticais (|), blocos de código (```) nem títulos com #. Use negrito do WhatsApp "
     "com UM asterisco de cada lado (*assim*), nunca dois. Em listas, um item por linha "
@@ -917,27 +924,16 @@ def sync_if_changed(root):
         return _sync_if_changed_locked(Path(root))
 
 
-def _sync_if_changed_locked(root):
-    log = logging.getLogger('whatsapp')
-    if not os.environ.get('GOOGLE_SPREADSHEET_ID', '').strip():
-        return False
-    tem_config = (root / 'config.json').exists()
-    atual = sheet_modified_time()
-    marcador = root / 'sheet_modified.txt'
+def _escreve_marcador_data(root, valor):
+    if not valor:
+        return
     try:
-        anterior = marcador.read_text(encoding='utf-8').strip()
-    except FileNotFoundError:
-        anterior = ''
-    # Já temos dados e a planilha não mudou -> nada a fazer (barato).
-    if tem_config and atual and anterior and atual == anterior:
-        log.info('Sincronizacao: planilha sem mudancas (%s); nada a fazer.', atual)
-        return False
-    # Já temos dados mas não deu para checar a data -> NÃO reimporta às cegas.
-    if tem_config and anterior and not atual:
-        log.warning('Sincronizacao: nao consegui checar a data da planilha '
-                    '(API do Drive?); mantendo os dados atuais.')
-        return False
-    motivo = 'primeira carga' if not tem_config else 'planilha mudou'
+        (root / 'sheet_modified.txt').write_text(valor, encoding='utf-8')
+    except OSError:
+        pass
+
+
+def _reimporta_e_recataloga(root, log, motivo):
     log.info('Sincronizacao: %s; reimportando os dados da planilha...', motivo)
     _do_import_from_google(root)
     log.info('Sincronizacao: dados atualizados; verificando catalogacao...')
@@ -949,6 +945,42 @@ def _sync_if_changed_locked(root):
     return True
 
 
+def _sync_if_changed_locked(root):
+    log = logging.getLogger('whatsapp')
+    if not os.environ.get('GOOGLE_SPREADSHEET_ID', '').strip():
+        return False
+    tem_config = (root / 'config.json').exists()
+    atual = sheet_modified_time()
+    try:
+        anterior = (root / 'sheet_modified.txt').read_text(encoding='utf-8').strip()
+    except FileNotFoundError:
+        anterior = ''
+
+    # Sem dados no disco (ex.: o reinicio apagou o disco efemero) -> precisa importar.
+    if not tem_config:
+        return _reimporta_e_recataloga(root, log, 'primeira carga')
+
+    # A partir daqui ja temos os dados; so reimporta se a planilha REALMENTE mudou.
+    if not atual:
+        # Nao deu para checar a data -> NAO reimporta as cegas; mantem o que tem.
+        log.warning('Sincronizacao: nao consegui checar a data da planilha '
+                    '(API do Drive?); mantendo os dados atuais.')
+        return False
+    if not anterior:
+        # Temos os dados, mas ainda sem referencia de data (primeira vez com este
+        # recurso, ou o marcador se perdeu no reinicio). Adota a data atual como
+        # referencia SEM reimportar -- os dados ja estao aqui.
+        _escreve_marcador_data(root, atual)
+        log.info('Sincronizacao: referencia de data registrada (%s); dados atuais mantidos.', atual)
+        return False
+    if atual == anterior:
+        log.info('Sincronizacao: planilha sem mudancas (%s); nada a fazer.', atual)
+        return False
+
+    # Data diferente -> a planilha mudou de verdade (manual ou de outro sistema).
+    return _reimporta_e_recataloga(root, log, 'planilha mudou')
+
+
 def _do_import_from_google(root):
     from google_sheets_data_loader import GoogleSheetsDataLoader
     from data_formulator.datalake.workspace import Workspace
@@ -956,12 +988,35 @@ def _do_import_from_google(root):
     root = Path(root)
     if not os.environ.get('GOOGLE_SPREADSHEET_ID', '').strip():
         raise ValueError('Configure GOOGLE_SPREADSHEET_ID para restaurar a planilha no plano gratuito.')
-    models = model_registry.list_public()
+    # Escolhe um modelo com configuracao COMPLETA (endpoint + model). Nem todo
+    # modelo registrado esta completo (ex.: um provedor sem chave/endpoint), entao
+    # nao basta pegar "o primeiro da lista". Ordem de preferencia:
+    #   1) WHATSAPP_MODEL_ID (se definido)
+    #   2) o modelo ja salvo na publicacao atual -- o que o robo usa e funciona
+    #   3) qualquer modelo registrado que esteja completo
+    def _modelo_completo(mid):
+        cfg = model_registry.get_config(mid) if mid else None
+        return cfg if (cfg and all(cfg.get(k) for k in ('endpoint', 'model'))) else None
+
+    candidatos = []
     requested_model = os.environ.get('WHATSAPP_MODEL_ID', '').strip()
-    available_models = [m for m in models if model_registry.get_config(m['id'])]
-    model_id = requested_model or (available_models[0]['id'] if available_models else '')
-    model_config = model_registry.get_config(model_id) if model_id else None
-    if not model_config or not all(model_config.get(k) for k in ('endpoint', 'model')):
+    if requested_model:
+        candidatos.append(requested_model)
+    try:
+        salvo = read_config(root).get('model_id', '')
+        if salvo:
+            candidatos.append(salvo)
+    except Exception:
+        pass
+    candidatos += [m['id'] for m in model_registry.list_public()]
+
+    model_id, model_config = '', None
+    for mid in candidatos:
+        cfg = _modelo_completo(mid)
+        if cfg:
+            model_id, model_config = mid, cfg
+            break
+    if not model_config:
         raise ValueError('Configure um modelo de IA no painel do Data Formulator ou em WHATSAPP_MODEL_ID para restaurar o WhatsApp.')
     loader = GoogleSheetsDataLoader()
     requested = {v.strip() for v in os.environ.get('WHATSAPP_SHEET_NAMES', '').split(',') if v.strip()}
