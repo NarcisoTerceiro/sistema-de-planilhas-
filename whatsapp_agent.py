@@ -44,6 +44,22 @@ WHATSAPP_FORMAT = (
 )
 
 
+# Regras de negócio das OBRAS: dizem à IA QUAL dado priorizar. São orientações
+# INTERNAS — a IA escolhe a fonte certa, mas continua sem citar nomes de abas na
+# resposta (ver instrução de FORMATAÇÃO acima).
+WHATSAPP_DOMAIN = (
+    "ORIENTAÇÕES SOBRE OS DADOS (obras) — uso interno, não repita nomes de abas ao "
+    "usuário: "
+    "Para perguntas sobre valores contratados, valores pagos, valores executados, "
+    "percentuais de execução e saldos das obras, utilize prioritariamente os dados "
+    "atualizados da aba EM_ANDAMENTO. "
+    "Não substitua os valores dessa aba pelos totais da CONCILIACAO_ANUAL. "
+    "Utilize as abas GEOPB_PAGAMENTOS e CONCILIACAO_ANUAL para detalhamento, auditoria "
+    "e identificação de divergências, apresentando eventuais ressalvas documentais. "
+    "Consulte sempre a versão mais recente da planilha antes de responder."
+)
+
+
 class ServiceOverloadedError(RuntimeError):
     """O provedor informou explicitamente sobrecarga temporária."""
 
@@ -663,7 +679,7 @@ def run_agent_attempt(app, workspace, chat_dir, identity, key, question, history
         # Igual ao DF + a instrução de FORMATAÇÃO pra WhatsApp (a IA já escreve
         # formatado, em vez de depender da conversão por regex). Mais as "Orientações
         # adicionais" do painel, se o usuário tiver digitado alguma.
-        _regras = WHATSAPP_FORMAT
+        _regras = WHATSAPP_FORMAT + '\n\n' + WHATSAPP_DOMAIN
         _painel = (config.get('rules') or '').strip()
         if _painel:
             _regras = _regras + '\n\n' + _painel
