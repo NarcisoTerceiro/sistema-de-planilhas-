@@ -122,10 +122,15 @@ def send_typing(message_id):
     payload = {'messaging_product': 'whatsapp', 'status': 'read',
                'message_id': message_id, 'typing_indicator': {'type': 'text'}}
     try:
-        requests.post(f'https://graph.facebook.com/{version}/{phone_id}/messages',
-                      headers={'Authorization': f'Bearer {token}'}, json=payload, timeout=10)
-    except Exception:
-        pass
+        resp = requests.post(f'https://graph.facebook.com/{version}/{phone_id}/messages',
+                             headers={'Authorization': f'Bearer {token}'}, json=payload, timeout=10)
+        # Diagnostico: registra quando a Meta NAO aceita o 'digitando' (ex.: rate-limit,
+        # token, versao da API). Sucesso nao gera log para nao poluir. Nunca quebra o fluxo.
+        if resp.status_code != 200:
+            corpo = (resp.text or '')[:300]
+            log.warning('Digitando recusado pela Meta: HTTP %s | %s', resp.status_code, corpo)
+    except Exception as exc:
+        log.warning('Digitando falhou (rede/timeout): %s', exc)
 
 
 class Worker:
