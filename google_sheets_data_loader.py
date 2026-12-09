@@ -158,8 +158,10 @@ class GoogleSheetsDataLoader(ExternalDataLoader):
         self.pinned_id = str(self.params.get('spreadsheet_id', os.environ.get('GOOGLE_SPREADSHEET_ID', ''))).strip()
         if self.pinned_id and not re.fullmatch(r'[A-Za-z0-9_-]+', self.pinned_id):
             raise ValueError('GOOGLE_SPREADSHEET_ID deve conter apenas o ID, não o link completo.')
-        if not self.pinned_id:
-            scopes.append('https://www.googleapis.com/auth/drive.metadata.readonly')
+        # Drive (somente leitura de metadados): para listar planilhas e para ler a
+        # "data de modificacao" da planilha, usada na sincronizacao automatica
+        # (detectar que a planilha mudou sem baixar os dados).
+        scopes.append('https://www.googleapis.com/auth/drive.metadata.readonly')
         self.session = AuthorizedSession(Credentials.from_service_account_info(info, scopes=scopes), refresh_timeout=30)
         self._cache = {}
         self._lock = threading.RLock()

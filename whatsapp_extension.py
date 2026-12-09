@@ -16,7 +16,8 @@ from flask import request, Response, jsonify, render_template_string, session, r
 from whatsapp_store import Store
 from whatsapp_agent import (ask, split_text, publish, read_config, phone_key,
                             restore_from_google, model_is_provider,
-                            catalog_tables, catalog_model_config, auto_catalog_if_needed)
+                            catalog_tables, catalog_model_config, auto_catalog_if_needed,
+                            sync_if_changed)
 
 log = logging.getLogger('whatsapp')
 # Garante que as mensagens INFO do WhatsApp (ex.: auto-catalogação) apareçam no log
@@ -755,21 +756,40 @@ def install(app):
         except Exception as exc:
             log_failure('Auto-catalogação no startup', exc)
 
-    if env_true('WHATSAPP_RESTORE_FROM_GOOGLE'):
-        def restore_on_startup():
-            try:
-                restore_from_google(root)
-                log.info('Dados do WhatsApp disponíveis a partir do Google Sheets.')
-            except Exception as exc:
-                log_failure('Restauração do Google pendente', exc)
-            _auto_catalog()  # recataloga depois da restauração, se faltarem descrições
+    # Sincronização automática com a planilha: o chatbot verifica (de forma barata)
+    # se a planilha do Google mudou e, só quando mudou, reimporta e recataloga
+    # sozinho. Dispara no boot e de tempos em tempos (WHATSAPP_SYNC_MINUTES, padrão
+    # 5; 0 desliga o timer). Desligue tudo com WHATSAPP_AUTO_SYNC=false.
+    def _sync_now():
+        if os.environ.get('WHATSAPP_AUTO_SYNC', 'true').strip().lower() == 'false':
+            return
+        try:
+            sync_if_changed(root)
+        except Exception as exc:
+            log_failure('Sincronizacao com a planilha', exc)
 
-        # Não bloqueia o início do Gunicorn enquanto baixa e publica as abas.
-        # A rotina continua lendo as mesmas abas e usando os mesmos dados.
-        threading.Thread(target=restore_on_startup, name='whatsapp-google-restore', daemon=True).start()
+    tem_planilha = bool(os.environ.get('GOOGLE_SPREADSHEET_ID', '').strip())
+    if tem_planilha:
+        def _startup():
+            _sync_now()      # primeira carga / pega mudancas (reimporta so se mudou)
+            _auto_catalog()  # garante descricoes se faltarem (no-op se ja catalogado)
+
+        threading.Thread(target=_startup, name='whatsapp-google-sync', daemon=True).start()
+
+        try:
+            _sync_minutos = int(os.environ.get('WHATSAPP_SYNC_MINUTES', '5'))
+        except ValueError:
+            _sync_minutos = 5
+        if _sync_minutos > 0 and os.environ.get('WHATSAPP_AUTO_SYNC', 'true').strip().lower() != 'false':
+            def _sync_loop():
+                import time as _t
+                while True:
+                    _t.sleep(_sync_minutos * 60)
+                    _sync_now()
+            threading.Thread(target=_sync_loop, name='whatsapp-sheet-sync', daemon=True).start()
     else:
-        # Sem restauração automática: ainda assim recataloga se já houver publicação
-        # sem descrições (ex.: alguém publicou direto, sem catalogar).
+        # Sem planilha do Google configurada: ainda assim recataloga se já houver
+        # publicação sem descrições (ex.: alguém publicou direto, sem catalogar).
         threading.Thread(target=_auto_catalog, name='whatsapp-autocatalog', daemon=True).start()
     if enabled and os.environ.get('WHATSAPP_START_WORKER', 'true').lower() == 'true':
         worker.start()

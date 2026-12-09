@@ -884,20 +884,76 @@ def publish(root, workspace_path, selected_tables, model_id, rules):
 
 
 def restore_from_google(root):
-    """Reconstrói os dados publicados após perda do disco temporário no Render Free."""
-    # A restauração automática de inicialização e o primeiro trabalho do WhatsApp
-    # podem coincidir. Serializa as chamadas sem alterar quais abas são lidas.
+    """Reconstrói os dados publicados após perda do disco temporário (só reimporta
+    quando o config.json sumiu). Usado na chamada por mensagem."""
     with _GOOGLE_RESTORE_LOCK:
-        return _restore_from_google_locked(root)
+        root = Path(root)
+        if (root / 'config.json').exists():
+            return
+        return _do_import_from_google(root)
 
 
-def _restore_from_google_locked(root):
+def sheet_modified_time():
+    """Lê a 'data de modificação' da planilha no Google (via Drive), SEM baixar os
+    dados — é a checagem barata de 'mudou algo?'. Devolve '' se não der para ler."""
+    from google_sheets_data_loader import GoogleSheetsDataLoader
+    book_id = os.environ.get('GOOGLE_SPREADSHEET_ID', '').strip()
+    if not book_id:
+        return ''
+    try:
+        loader = GoogleSheetsDataLoader()
+        result = loader._get('https://www.googleapis.com/drive/v3/files/' + book_id,
+                             {'fields': 'modifiedTime', 'supportsAllDrives': 'true'})
+        return str((result or {}).get('modifiedTime') or '')
+    except Exception:
+        return ''
+
+
+def sync_if_changed(root):
+    """Sincroniza o chatbot com a planilha: só reimporta (e recataloga) quando a
+    planilha REALMENTE mudou desde a última vez. Barato quando nada mudou — só a
+    checagem da data. Devolve True se reimportou."""
+    with _GOOGLE_RESTORE_LOCK:
+        return _sync_if_changed_locked(Path(root))
+
+
+def _sync_if_changed_locked(root):
+    log = logging.getLogger('whatsapp')
+    if not os.environ.get('GOOGLE_SPREADSHEET_ID', '').strip():
+        return False
+    tem_config = (root / 'config.json').exists()
+    atual = sheet_modified_time()
+    marcador = root / 'sheet_modified.txt'
+    try:
+        anterior = marcador.read_text(encoding='utf-8').strip()
+    except FileNotFoundError:
+        anterior = ''
+    # Já temos dados e a planilha não mudou -> nada a fazer (barato).
+    if tem_config and atual and anterior and atual == anterior:
+        log.info('Sincronizacao: planilha sem mudancas (%s); nada a fazer.', atual)
+        return False
+    # Já temos dados mas não deu para checar a data -> NÃO reimporta às cegas.
+    if tem_config and anterior and not atual:
+        log.warning('Sincronizacao: nao consegui checar a data da planilha '
+                    '(API do Drive?); mantendo os dados atuais.')
+        return False
+    motivo = 'primeira carga' if not tem_config else 'planilha mudou'
+    log.info('Sincronizacao: %s; reimportando os dados da planilha...', motivo)
+    _do_import_from_google(root)
+    log.info('Sincronizacao: dados atualizados; verificando catalogacao...')
+    try:
+        auto_catalog_if_needed(root)
+    except Exception as exc:
+        log.warning('Sincronizacao: recatalogacao falhou: %s', exc)
+    log.info('Sincronizacao concluida.')
+    return True
+
+
+def _do_import_from_google(root):
     from google_sheets_data_loader import GoogleSheetsDataLoader
     from data_formulator.datalake.workspace import Workspace
     from data_formulator.model_registry import model_registry
     root = Path(root)
-    if (root / 'config.json').exists():
-        return
     if not os.environ.get('GOOGLE_SPREADSHEET_ID', '').strip():
         raise ValueError('Configure GOOGLE_SPREADSHEET_ID para restaurar a planilha no plano gratuito.')
     models = model_registry.list_public()
@@ -933,3 +989,11 @@ def _restore_from_google_locked(root):
         publish(root, staging, imported, model_id, os.environ.get('WHATSAPP_RULES', ''))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+    # Marca a data de modificacao da planilha recem-importada, para a proxima
+    # sincronizacao saber se mudou de novo.
+    mt = sheet_modified_time()
+    if mt:
+        try:
+            (root / 'sheet_modified.txt').write_text(mt, encoding='utf-8')
+        except OSError:
+            pass
