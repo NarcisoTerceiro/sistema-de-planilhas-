@@ -221,36 +221,102 @@ class Worker:
         self.store.mark_job(job['id'], 'analysis_failed' if job.get('error') else 'accepted', job.get('error'))
 
 
-PANEL = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chatbot WhatsApp — Data Formulator</title><style>
-body{font:16px system-ui;max-width:960px;margin:35px auto;padding:0 20px;color:#17324d;background:#f6f8fb}section{background:white;padding:24px;margin:18px 0;border-radius:12px}label{display:block;margin:12px 0}select,textarea,button{font:inherit;padding:10px;max-width:100%;box-sizing:border-box}textarea{width:100%}button{background:#1463a6;color:white;border:0;border-radius:6px;cursor:pointer}td,th{text-align:left;padding:9px;border-bottom:1px solid #ddd}small{color:#53677d}.error{color:#a52222}</style>
-<a href="/chatbot-whatsapp">Voltar ao Chatbot WhatsApp</a><h1>Configurações do Chatbot WhatsApp</h1>
-<p>Prepare e confira os dados no sistema. Depois publique somente as tabelas que o WhatsApp poderá consultar.</p>
-{% if sheet_name or book_id %}<div id="catmodal" style="position:fixed;top:20px;right:20px;max-width:320px;background:white;border:1px solid #bcd7f2;border-left:5px solid #1463a6;border-radius:12px;box-shadow:0 10px 30px #16334d22;padding:16px 18px;z-index:9999">
-<button type="button" onclick="document.getElementById('catmodal').style.display='none'" style="float:right;border:0;background:none;font-size:20px;cursor:pointer;color:#53677d" aria-label="Fechar">×</button>
-<strong>🔗 Conectado à planilha</strong><p style="margin:8px 0">{{sheet_name or ('ID ' + book_id)}}</p>
-<a href="/integracoes/whatsapp/catalogo" style="display:inline-block;background:#1463a6;color:white;text-decoration:none;padding:9px 14px;border-radius:8px">Ver abas, catálogo e atualizar →</a></div>{% endif %}
-<section><h2>Origem da planilha</h2><form method="get"><label>De onde deseja importar?<select name="source" onchange="this.form.submit()"><option value="sessions" selected>Sessões do sistema</option><option value="google">Conta de serviço Google</option></select></label><noscript><button>Selecionar origem</button></noscript></form></section>
-{% if message %}<section class="error">{{message}}</section>{% endif %}
-<section><h2>1. Escolha a sessão com a planilha pronta</h2>
-{% if not workspaces %}<p class="error">Nenhuma sessão local encontrada. Este servidor usa a <a href="/integracoes/whatsapp?source=google">conta de serviço Google</a> como origem dos dados.</p>{% endif %}
-<form method="get"><select name="workspace" required><option value="">Selecione</option>{% for w in workspaces %}<option value="{{w.id}}" {% if w.id==selected %}selected{% endif %}>{{w.name}}</option>{% endfor %}</select> <button>Abrir tabelas</button></form>
-{% if tables %}<form method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="workspace" value="{{selected}}">
-<h2>2. Tabelas que serão usadas</h2>{% for t in tables %}<label><input type="checkbox" name="tables" value="{{t.name}}" checked> {{t.name}} <small>({{t.rows}} registros)</small></label>{% endfor %}
-<label>Modelo NVIDIA do Chatbot <select name="model_id" required>{% for m in models %}<option value="{{m.id}}">{{m.model}}</option>{% endfor %}</select></label>
-{% if not models %}<p class="error">Cadastre um modelo NVIDIA no Data Formulator para publicar o Chatbot WhatsApp.</p>{% endif %}
-<label>Orientações adicionais para responder sobre os dados<textarea name="rules" rows="5" maxlength="10000" placeholder="Explique aqui regras próprias da sua planilha.">{{config.get('rules','')}}</textarea></label>
-<p>Publicar cria uma cópia para consulta. Não modifica sua planilha. Se atualizar os dados no sistema, publique novamente. Uma nova publicação reinicia a memória do WhatsApp no próximo contato.</p>
-<button>Publicar dados para o WhatsApp</button></form>{% endif %}</section>
-{% if config.get('revision') %}<section><h2>Teste antes de conectar o número</h2><form method="post" action="/integracoes/whatsapp/testar"><input type="hidden" name="csrf" value="{{csrf}}"><label>Pergunta de teste<textarea name="question" maxlength="8000" rows="3" required></textarea></label><button>Testar o agente sem enviar WhatsApp</button></form><small>Usa sua API de IA e uma conversa de teste separada. Não envia mensagem para ninguém.</small></section>{% endif %}
-<section><h2>Estado das conexões</h2><p>WhatsApp/Meta: <strong>{{'configurado' if enabled else 'não configurado'}}</strong></p>
-<p>Conta de serviço Google: <strong>{{google_status}}</strong></p><p>IA do Chatbot: <strong>{{nvidia_status}}</strong></p>
-<p>Data Formulator original: Groq — <strong>{{groq_status}}</strong></p>
-<p>Tabelas publicadas: {{config.get('tables',[])|join(', ') or 'nenhuma'}}</p>
-<p>Webhook da Meta: <code>{{webhook}}</code></p><p>As chaves e tokens ficam nas variáveis do servidor. Não cole credenciais nesta tela.</p>
-<p>Mensagens: {{stats}}</p><small>accepted = aceito pela API da Meta; não confirma entrega. uncertain = envio sem confirmação, sem reenvio automático.</small>
-<table><tr><th>Horário</th><th>Estado</th><th>Detalhe</th></tr>{% for job in jobs %}<tr><td>{{job.when}}</td><td>{{job.status}}</td><td>{{job.error or ''}}</td></tr>{% endfor %}</table>
-<p>Envie <code>/reiniciar</code> no WhatsApp para começar outra conversa. Esta versão recebe mensagens de texto.</p></section></html>'''
+PANEL = '''<!DOCTYPE html><html lang="pt-BR"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Configurações do Chatbot WhatsApp</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script>globalThis.tailwind=globalThis.tailwind||{};globalThis.tailwind.config={darkMode:'class',theme:{extend:{colors:{
+'light-primary':'#00482E','light-on-primary':'#FFFFFF','light-primary-container':'#156142',
+'light-secondary-container':'#CCEAD6','light-on-secondary-container':'#506A5B',
+'light-surface':'#F7FAF5','light-surface-container-lowest':'#FFFFFF','light-surface-container-low':'#F2F4EF',
+'light-on-surface':'#191C1A','light-on-surface-variant':'#404943','light-outline':'#707972','light-outline-variant':'#BFC9C1',
+'light-warning':'#9B4500','light-warning-container':'#FFDBCA','light-on-warning-container':'#331200',
+'light-success':'#006D30','light-success-container':'#95F8A7','light-on-success-container':'#00210A',
+'light-error':'#BA1A1A','light-error-container':'#FFDAD6','light-on-error-container':'#93000A'},
+borderRadius:{'sm':'6px','DEFAULT':'8px','md':'12px','lg':'16px','full':'9999px'},
+fontFamily:{'display':['"Red Hat Text"','sans-serif'],'headline':['"Red Hat Text"','sans-serif'],'body':['"Instrument Sans"','sans-serif'],'mono':['"Spline Sans Mono"','monospace']}}}};</script>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Red+Hat+Text:wght@500;600;700&amp;family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+<style>.material-symbols-outlined{display:inline-block;width:1em;height:1em;line-height:1!important;vertical-align:middle}
+.fld{width:100%;border-radius:8px;border:1px solid #BFC9C1;background:#FFFFFF;padding:10px 14px;font-size:14px;color:#191C1A}
+.fld:focus{outline:none;border-color:#00482E;box-shadow:0 0 0 3px rgba(0,72,46,.15)}</style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body antialiased">
+<div class="flex flex-col">
+<main class="w-full max-w-5xl mx-auto lg:pr-[340px] px-4 sm:px-6 py-6 sm:py-8 flex flex-col gap-6">
+
+<header class="flex flex-col gap-3">
+<a href="/chatbot-whatsapp" class="inline-flex items-center gap-1 text-sm font-semibold text-light-primary hover:text-light-primary-container w-fit"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span><span>Voltar ao Chatbot WhatsApp</span></a>
+<div class="flex items-center gap-3"><div class="w-10 h-10 rounded-md bg-light-secondary-container/70 text-light-primary flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-[24px]" aria-hidden="true">table_view</span></div>
+<h1 class="font-display text-3xl sm:text-4xl font-semibold">Configurações do Chatbot WhatsApp</h1></div>
+<p class="text-sm text-light-on-surface-variant max-w-prose">Prepare e confira os dados no sistema. Depois publique somente as tabelas que o WhatsApp poderá consultar.</p>
+</header>
+
+<section><article class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-4">
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">table_chart</span><h2 class="font-headline text-lg font-semibold">Origem da planilha</h2></div>
+<form method="get" class="flex flex-col gap-1 max-w-md"><label class="text-xs font-semibold">De onde deseja importar?</label>
+<select name="source" onchange="this.form.submit()" class="fld"><option value="sessions" selected>Sessões do sistema</option><option value="google">Conta de serviço Google</option></select>
+<noscript><button class="mt-2 px-4 py-2 rounded bg-light-primary text-light-on-primary">Selecionar</button></noscript></form></article></section>
+
+{% if message %}<div class="px-4 py-3 rounded-md bg-light-error-container/60 border border-light-error/25 text-light-on-error-container text-sm">{{message}}</div>{% endif %}
+
+<section><article class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-4">
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">grid_on</span><h2 class="font-headline text-lg font-semibold">1. Escolha a sessão com a planilha pronta</h2></div>
+{% if not workspaces %}<p class="text-sm text-light-on-warning-container">Nenhuma sessão local encontrada. Este servidor usa a <a class="underline text-light-primary" href="/integracoes/whatsapp?source=google">conta de serviço Google</a> como origem dos dados.</p>{% endif %}
+<form method="get" class="flex flex-col sm:flex-row gap-2"><select name="workspace" required class="fld flex-1"><option value="">Selecione</option>{% for w in workspaces %}<option value="{{w.id}}" {% if w.id==selected %}selected{% endif %}>{{w.name}}</option>{% endfor %}</select>
+<button class="inline-flex items-center justify-center gap-1 px-4 py-2 rounded bg-light-primary text-light-on-primary text-sm font-semibold shrink-0">Abrir tabelas</button></form>
+{% if tables %}<form method="post" class="flex flex-col gap-4 pt-3 border-t border-light-outline-variant/60"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="workspace" value="{{selected}}">
+<h3 class="font-headline text-base font-semibold">2. Tabelas que serão usadas</h3>
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">{% for t in tables %}<label class="flex items-center gap-2 p-3 rounded bg-light-surface-container-low border border-light-outline-variant/60 cursor-pointer hover:border-light-primary">
+<input type="checkbox" name="tables" value="{{t.name}}" checked class="rounded border-light-outline text-light-primary">
+<span class="text-sm truncate">{{t.name}}</span><span class="font-mono text-xs text-light-on-surface-variant ml-auto tabular-nums">{{t.rows}}</span></label>{% endfor %}</div>
+<div class="flex flex-col gap-1 max-w-md"><label class="text-xs font-semibold">Modelo NVIDIA do Chatbot</label>
+<select name="model_id" required class="fld">{% for m in models %}<option value="{{m.id}}">{{m.model}}</option>{% endfor %}</select>
+{% if not models %}<p class="text-sm text-light-on-error-container">Cadastre um modelo NVIDIA no Data Formulator para publicar o Chatbot.</p>{% endif %}</div>
+<div class="flex flex-col gap-1"><label class="text-xs font-semibold">Orientações adicionais para responder sobre os dados</label>
+<textarea name="rules" rows="4" maxlength="10000" placeholder="Explique aqui regras próprias da sua planilha." class="fld">{{config.get('rules','')}}</textarea></div>
+<div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-light-outline-variant/60">
+<p class="text-sm text-light-on-surface-variant">Publicar cria uma cópia para consulta; não modifica sua planilha. Uma nova publicação reinicia a memória do WhatsApp no próximo contato.</p>
+<button class="inline-flex items-center gap-2 px-4 py-2.5 rounded bg-light-primary text-light-on-primary shadow-sm hover:bg-light-primary-container text-sm font-semibold"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">publish</span>Publicar para o WhatsApp</button></div>
+</form>{% endif %}</article></section>
+
+{% if config.get('revision') %}<section><article class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-4">
+<div class="flex items-center justify-between gap-2"><div class="flex items-center gap-2"><span class="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">science</span><h2 class="font-headline text-lg font-semibold">Teste</h2></div><span class="text-sm text-light-on-surface-variant">Sem envio para o WhatsApp</span></div>
+<form method="post" action="/integracoes/whatsapp/testar" class="flex flex-col sm:flex-row gap-2"><input type="hidden" name="csrf" value="{{csrf}}">
+<textarea name="question" maxlength="8000" rows="2" required placeholder="Digite uma pergunta para testar a resposta do robô..." class="fld flex-1"></textarea>
+<button class="inline-flex items-center justify-center gap-1 px-4 py-2.5 rounded bg-light-primary text-light-on-primary text-sm font-semibold shrink-0"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">play_arrow</span>Testar</button></form>
+<p class="text-xs text-light-on-surface-variant">Usa sua API de IA e uma conversa de teste separada. Não envia mensagem para ninguém.</p>
+</article></section>{% endif %}
+
+<section><article class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-3">
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">forum</span><h2 class="font-headline text-lg font-semibold">Mensagens e webhook</h2></div>
+<p class="text-sm">Tabelas publicadas: <strong>{{config.get('tables',[])|join(', ') or 'nenhuma'}}</strong></p>
+<p class="text-sm break-all">Webhook da Meta: <code class="font-mono text-xs bg-light-surface-container-low px-1.5 py-0.5 rounded">{{webhook}}</code></p>
+<p class="text-sm">Mensagens: {{stats}}</p>
+<div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-light-on-surface-variant border-b border-light-outline-variant"><th class="py-2 pr-3">Horário</th><th class="py-2 pr-3">Estado</th><th class="py-2">Detalhe</th></tr></thead>
+<tbody>{% for job in jobs %}<tr class="border-b border-light-outline-variant/40"><td class="py-2 pr-3 font-mono text-xs">{{job.when}}</td><td class="py-2 pr-3">{{job.status}}</td><td class="py-2 text-light-on-surface-variant">{{job.error or ''}}</td></tr>{% endfor %}</tbody></table></div>
+<p class="text-xs text-light-on-surface-variant">Envie <code>/reiniciar</code> no WhatsApp para começar outra conversa. As chaves e tokens ficam nas variáveis do servidor.</p>
+</article></section>
+</main>
+
+<aside aria-label="Status" class="mx-4 mb-6 lg:mb-0 lg:mx-0 lg:fixed lg:top-6 lg:right-6 lg:w-80 z-40 flex flex-col gap-4">
+{% if sheet_name or book_id %}<div id="catmodal" class="bg-light-surface-container-lowest border border-light-primary/30 rounded-md p-4 shadow-md flex flex-col gap-4">
+<div class="flex items-start justify-between gap-2"><div class="flex items-center gap-2 min-w-0">
+<div class="w-9 h-9 rounded bg-light-secondary-container/70 text-light-primary flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">link</span></div>
+<div class="min-w-0"><p class="text-xs font-semibold text-light-on-surface-variant">Conectado à planilha</p><p class="font-headline text-base font-semibold truncate">{{sheet_name or ('ID ' + book_id)}}</p></div></div>
+<button type="button" onclick="document.getElementById('catmodal').style.display='none'" aria-label="Fechar" class="w-8 h-8 rounded text-light-on-surface-variant hover:bg-light-surface-container-low shrink-0"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span></button></div>
+<a href="/integracoes/whatsapp/catalogo" class="w-full inline-flex items-center justify-between gap-2 px-4 py-2.5 rounded bg-light-primary text-light-on-primary shadow-sm hover:bg-light-primary-container text-sm font-semibold"><span>Ver abas, catálogo e atualizar</span><span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_forward</span></a>
+</div>{% endif %}
+<article class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 shadow-sm flex flex-col gap-3">
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">hub</span><h2 class="font-headline text-base font-semibold">Estado das conexões</h2></div>
+<div class="flex flex-col gap-1.5">
+{% for item in conexoes %}<div class="px-3 py-2.5 rounded bg-light-surface-container-low border border-light-outline-variant/60 flex items-center justify-between gap-2">
+<span class="text-xs font-semibold text-light-on-surface-variant">{{item.nome}}</span>
+{% if item.ok %}<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-light-success-container/70 text-light-on-success-container text-xs font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-light-success"></span>{{item.rotulo}}</span>
+{% else %}<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-light-warning-container/75 text-light-on-warning-container text-xs font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-light-warning"></span>{{item.rotulo}}</span>{% endif %}
+</div>{% endfor %}</div></article>
+</aside>
+</div></body></html>'''
 
 
 GOOGLE_PANEL = '''<!DOCTYPE html><html lang="pt-BR"><head>
@@ -697,11 +763,18 @@ def install(app):
         for job in jobs:
             job['when'] = datetime.fromtimestamp(job['received']).strftime('%d/%m %H:%M')
         google_status, nvidia_status, groq_status = connection_status(config, model_registry)
+        _google_ok = google_status == 'arquivo configurado'
+        _nvidia_ok = 'publicado' in nvidia_status
+        conexoes = [
+            {'nome': 'WhatsApp / Meta', 'ok': bool(enabled), 'rotulo': 'Conectado' if enabled else 'Pendente'},
+            {'nome': 'Google Sheets', 'ok': _google_ok, 'rotulo': 'Conectado' if _google_ok else 'Pendente'},
+            {'nome': 'IA (NVIDIA)', 'ok': _nvidia_ok, 'rotulo': 'Ativa' if _nvidia_ok else 'Pendente'},
+        ]
         return render_template_string(PANEL, message=message, workspaces=[{'id': k, 'name': k} for k in sorted(workspaces)],
                                       selected=selected, tables=tables, models=provider_models(model_registry, 'nvidia'), config=config,
                                       csrf=csrf, enabled=enabled, webhook=request.url_root.rstrip('/') + '/webhooks/whatsapp',
                                       stats=store.stats(), jobs=jobs, google_status=google_status,
-                                      nvidia_status=nvidia_status, groq_status=groq_status,
+                                      nvidia_status=nvidia_status, groq_status=groq_status, conexoes=conexoes,
                                       sheet_name=sheet_title(), book_id=os.environ.get('GOOGLE_SPREADSHEET_ID', '').strip())
 
     @app.route('/integracoes/whatsapp/google', methods=['GET', 'POST'])
