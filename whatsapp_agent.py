@@ -414,6 +414,151 @@ def auto_catalog_if_needed(root):
     log.info('Auto-catalogacao concluida: %d de %d abas concluidas.', concluidas, total)
 
 
+# ---------------------------------------------------------------------------
+# Painel: nome da planilha, visão do catálogo e tarefas em segundo plano
+# (recatalogar / atualizar agora). Uma tarefa pesada por vez, para não brigar
+# com a sincronização automática nem sobrecarregar o provedor de IA.
+# ---------------------------------------------------------------------------
+
+def sheet_title():
+    """Nome real da planilha no Google (via Drive). '' se não der para ler."""
+    from google_sheets_data_loader import GoogleSheetsDataLoader
+    book_id = os.environ.get('GOOGLE_SPREADSHEET_ID', '').strip()
+    if not book_id:
+        return ''
+    try:
+        loader = GoogleSheetsDataLoader()
+        result = loader._get('https://www.googleapis.com/drive/v3/files/' + book_id,
+                             {'fields': 'name', 'supportsAllDrives': 'true'})
+        return str((result or {}).get('name') or '')
+    except Exception:
+        return ''
+
+
+def _catalog_workspace(root):
+    """Abre o workspace do snapshot publicado e resolve o modelo de catalogação.
+    Devolve (workspace, nomes, cat_cfg); qualquer um pode vir None/[] se faltar."""
+    from data_formulator.datalake.workspace import Workspace
+    from data_formulator.model_registry import model_registry
+    config = read_config(Path(root))
+    revision = config.get('revision')
+    nomes = config.get('tables') or []
+    snapshot = Path(root) / 'snapshots' / str(revision)
+    if not revision or not nomes or not snapshot.exists():
+        return None, [], None
+    workspace = Workspace(identity_id='whatsapp:catalogo', workspace_path=snapshot)
+    cat_cfg = catalog_model_config(model_registry, config.get('model_id', ''))
+    return workspace, nomes, cat_cfg
+
+
+def catalog_overview(root):
+    """Para o painel: lista cada aba com se está catalogada, o resumo da aba e as
+    descrições de coluna que a IA escreveu, para o usuário conferir."""
+    from data_formulator.datalake.workspace import Workspace
+    try:
+        config = read_config(Path(root))
+    except Exception:
+        return []
+    revision = config.get('revision')
+    nomes = config.get('tables') or []
+    snapshot = Path(root) / 'snapshots' / str(revision)
+    abas = []
+    if not (revision and nomes and snapshot.exists()):
+        return abas
+    workspace = Workspace(identity_id='whatsapp:catalogo-view', workspace_path=snapshot)
+    for nome in nomes:
+        try:
+            meta = workspace.get_table_metadata(nome)
+        except Exception:
+            abas.append({'name': nome, 'catalogada': False, 'resumo': '',
+                         'colunas': [], 'row_count': 0})
+            continue
+        colunas = [{'name': c.name, 'desc': (c.description or '')} for c in meta.columns]
+        catalogada = bool((meta.description or '').strip()) or any(c['desc'].strip() for c in colunas)
+        abas.append({'name': nome, 'catalogada': catalogada,
+                     'resumo': meta.description or '', 'colunas': colunas,
+                     'row_count': getattr(meta, 'row_count', 0)})
+    return abas
+
+
+_BG_LOCK = threading.Lock()
+_BG = {'running': False, 'tarefa': '', 'feitas': 0, 'total': 0, 'mensagem': ''}
+
+
+def background_status():
+    """Estado da tarefa em segundo plano (recatalogar/atualizar) para o painel."""
+    with _BG_LOCK:
+        return dict(_BG)
+
+
+def _bg_set(**kw):
+    with _BG_LOCK:
+        _BG.update(**kw)
+
+
+def start_recatalog(root, only=None):
+    """Recataloga em segundo plano: todas as abas (only=None) ou só a aba `only`.
+    Força a redescrição mesmo se já houver descrição. Não bloqueia o robô (ele lê
+    de cópias por conversa e pega as descrições novas sozinho). Devolve False se já
+    houver uma tarefa pesada em andamento."""
+    with _BG_LOCK:
+        if _BG['running']:
+            return False
+        _BG.update(running=True, tarefa='recatalogar', feitas=0, total=0,
+                   mensagem='iniciando...')
+
+    def _run():
+        log = logging.getLogger('whatsapp')
+        try:
+            workspace, nomes, cat_cfg = _catalog_workspace(Path(root))
+            if not workspace or not cat_cfg:
+                _bg_set(running=False, mensagem='nada a catalogar ou sem modelo de IA')
+                return
+            alvos = [only] if only else list(nomes)
+            alvos = [a for a in alvos if a in nomes]
+            _bg_set(total=len(alvos))
+            feitas = 0
+            for nome in alvos:
+                try:
+                    catalog_tables(workspace, [nome], cat_cfg)
+                except Exception as exc:
+                    log.warning('Recatalogacao da aba %r falhou: %s', nome, exc)
+                feitas += 1
+                _bg_set(feitas=feitas, mensagem='aba %s (%d/%d)' % (nome, feitas, len(alvos)))
+            _bg_set(running=False, mensagem='concluida (%d aba(s))' % feitas)
+            log.info('Recatalogacao manual concluida: %d aba(s).', feitas)
+        except Exception as exc:
+            _bg_set(running=False, mensagem='erro: %s' % str(exc)[:200])
+            log.warning('Recatalogacao manual falhou: %s', exc)
+
+    threading.Thread(target=_run, name='whatsapp-recatalog', daemon=True).start()
+    return True
+
+
+def start_sync_now(root):
+    """Força a verificação da planilha agora (sem esperar os 5 min), em segundo
+    plano: checa a data e, se mudou, reimporta e recataloga. Devolve False se já
+    houver uma tarefa pesada em andamento."""
+    with _BG_LOCK:
+        if _BG['running']:
+            return False
+        _BG.update(running=True, tarefa='atualizar', feitas=0, total=0,
+                   mensagem='verificando a planilha...')
+
+    def _run():
+        log = logging.getLogger('whatsapp')
+        try:
+            mudou = sync_if_changed(Path(root))
+            _bg_set(running=False,
+                    mensagem='planilha atualizada' if mudou else 'nada mudou na planilha')
+        except Exception as exc:
+            _bg_set(running=False, mensagem='erro: %s' % str(exc)[:200])
+            log.warning('Atualizacao manual falhou: %s', exc)
+
+    threading.Thread(target=_run, name='whatsapp-sync-now', daemon=True).start()
+    return True
+
+
 def read_config(root):
     try:
         config = json.loads((Path(root) / 'config.json').read_text(encoding='utf-8'))

@@ -17,7 +17,8 @@ from whatsapp_store import Store
 from whatsapp_agent import (ask, split_text, publish, read_config, phone_key,
                             restore_from_google, model_is_provider,
                             catalog_tables, catalog_model_config, auto_catalog_if_needed,
-                            sync_if_changed)
+                            sync_if_changed, sheet_title, catalog_overview,
+                            start_recatalog, start_sync_now, background_status)
 
 log = logging.getLogger('whatsapp')
 # Garante que as mensagens INFO do WhatsApp (ex.: auto-catalogação) apareçam no log
@@ -222,6 +223,10 @@ PANEL = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="v
 body{font:16px system-ui;max-width:960px;margin:35px auto;padding:0 20px;color:#17324d;background:#f6f8fb}section{background:white;padding:24px;margin:18px 0;border-radius:12px}label{display:block;margin:12px 0}select,textarea,button{font:inherit;padding:10px;max-width:100%;box-sizing:border-box}textarea{width:100%}button{background:#1463a6;color:white;border:0;border-radius:6px;cursor:pointer}td,th{text-align:left;padding:9px;border-bottom:1px solid #ddd}small{color:#53677d}.error{color:#a52222}</style>
 <a href="/chatbot-whatsapp">Voltar ao Chatbot WhatsApp</a><h1>Configurações do Chatbot WhatsApp</h1>
 <p>Prepare e confira os dados no sistema. Depois publique somente as tabelas que o WhatsApp poderá consultar.</p>
+{% if sheet_name or book_id %}<div id="catmodal" style="position:fixed;top:20px;right:20px;max-width:320px;background:white;border:1px solid #bcd7f2;border-left:5px solid #1463a6;border-radius:12px;box-shadow:0 10px 30px #16334d22;padding:16px 18px;z-index:9999">
+<button type="button" onclick="document.getElementById('catmodal').style.display='none'" style="float:right;border:0;background:none;font-size:20px;cursor:pointer;color:#53677d" aria-label="Fechar">×</button>
+<strong>🔗 Conectado à planilha</strong><p style="margin:8px 0">{{sheet_name or ('ID ' + book_id)}}</p>
+<a href="/integracoes/whatsapp/catalogo" style="display:inline-block;background:#1463a6;color:white;text-decoration:none;padding:9px 14px;border-radius:8px">Ver abas, catálogo e atualizar →</a></div>{% endif %}
 <section><h2>Origem da planilha</h2><form method="get"><label>De onde deseja importar?<select name="source" onchange="this.form.submit()"><option value="sessions" selected>Sessões do sistema</option><option value="google">Conta de serviço Google</option></select></label><noscript><button>Selecionar origem</button></noscript></form></section>
 {% if message %}<section class="error">{{message}}</section>{% endif %}
 <section><h2>1. Escolha a sessão com a planilha pronta</h2>
@@ -248,6 +253,10 @@ body{font:16px system-ui;max-width:960px;margin:35px auto;padding:0 20px;color:#
 GOOGLE_PANEL = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Google Sheets</title>
 <style>body{font:16px system-ui;max-width:850px;margin:30px auto;padding:20px;background:#f6f8fb}section{background:white;padding:20px;margin:18px 0;border-radius:10px}label{display:block;margin:12px 0}input,select,button,textarea{font:inherit;padding:10px;max-width:100%;box-sizing:border-box}textarea{width:100%}button{cursor:pointer}p{line-height:1.5}</style>
 <a href="/chatbot-whatsapp">Voltar ao Chatbot WhatsApp</a><h1>Configurações do Chatbot WhatsApp</h1>
+{% if sheet_name or book_id %}<div id="catmodal" style="position:fixed;top:20px;right:20px;max-width:320px;background:white;border:1px solid #bcd7f2;border-left:5px solid #1463a6;border-radius:12px;box-shadow:0 10px 30px #16334d22;padding:16px 18px;z-index:9999">
+<button type="button" onclick="document.getElementById('catmodal').style.display='none'" style="float:right;border:0;background:none;font-size:20px;cursor:pointer;color:#53677d" aria-label="Fechar">×</button>
+<strong>🔗 Conectado à planilha</strong><p style="margin:8px 0">{{sheet_name or ('ID ' + book_id)}}</p>
+<a href="/integracoes/whatsapp/catalogo" style="display:inline-block;background:#1463a6;color:white;text-decoration:none;padding:9px 14px;border-radius:8px">Ver abas, catálogo e atualizar →</a></div>{% endif %}
 <section><h2>Origem da planilha</h2><form method="get" action="/integracoes/whatsapp"><label>De onde deseja importar?<select name="source" onchange="this.form.submit()"><option value="sessions">Sessões do sistema</option><option value="google" selected>Conta de serviço Google</option></select></label><noscript><button>Selecionar origem</button></noscript></form></section>
 <p>Usa o JSON configurado no servidor. Não é necessário enviar a chave nesta tela.</p>
 {% if message %}<section role="alert">{{message}}</section>{% endif %}
@@ -312,6 +321,34 @@ CATALOG_STEP = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <p class="muted">As descrições já estão valendo pro robô. Comece uma conversa nova no WhatsApp pra sentir o efeito.</p>
 <p><a href="/integracoes/whatsapp?source=google">Voltar ao painel</a></p>
 {% endif %}
+</body></html>'''
+
+
+CATALOG_PANEL = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Catálogo da planilha</title>
+{% if bg.running %}<meta http-equiv="refresh" content="4">{% endif %}
+<style>body{font:16px system-ui;max-width:900px;margin:30px auto;padding:0 20px;color:#17324d;background:#f6f8fb}section{background:white;padding:20px;margin:16px 0;border-radius:12px}h1{margin-bottom:4px}button{font:inherit;padding:10px 16px;cursor:pointer;background:#1463a6;color:white;border:0;border-radius:8px}button.sec{background:#128c7e}form{display:inline}.conn{background:#e8f1fb;border:1px solid #bcd7f2;padding:14px 18px;border-radius:12px}.ok{color:#176943;font-weight:600}.no{color:#a52222;font-weight:600}.aba{border:1px solid #e0e7ee;border-radius:10px;padding:14px;margin:12px 0}.col{margin:6px 0;padding:8px 10px;background:#f6f8fb;border-radius:6px}.cn{font-family:monospace;font-weight:bold}.muted{color:#53677d}.bar{background:#eef3f8;border-left:4px solid #1463a6;padding:12px 16px;border-radius:8px;margin:12px 0}</style></head><body>
+<a href="/integracoes/whatsapp?source=google">Voltar às configurações</a><h1>Catálogo da planilha</h1>
+<div class="conn">🔗 Conectado à planilha: <strong>{{sheet_name or ('ID ' + book_id if book_id else 'não configurada')}}</strong></div>
+{% if message %}<section class="bar">{{message}}</section>{% endif %}
+{% if bg.running %}<section class="bar"><strong>Tarefa em andamento:</strong> {{bg.tarefa}} — {{bg.mensagem}}{% if bg.total %} ({{bg.feitas}}/{{bg.total}}){% endif %}<br><span class="muted">Esta página atualiza sozinha. O robô continua respondendo normalmente.</span></section>{% endif %}
+<section>
+<h2>Ações</h2>
+<form method="post" action="/integracoes/whatsapp/catalogo"><input type="hidden" name="csrf" value="{{csrf}}"><button name="action" value="sync" {% if bg.running %}disabled{% endif %}>Atualizar agora</button></form>
+<form method="post" action="/integracoes/whatsapp/catalogo"><input type="hidden" name="csrf" value="{{csrf}}"><button class="sec" name="action" value="recatalog-all" {% if bg.running %}disabled{% endif %}>Catalogar tudo novamente</button></form>
+<p class="muted">"Atualizar agora" verifica a planilha na hora (sem esperar os 5 min) e só reimporta se mudou. "Catalogar tudo novamente" refaz os resumos de todas as abas em segundo plano.</p>
+</section>
+<section>
+<h2>Abas ({{abas|length}})</h2>
+{% if not abas %}<p class="no">Nenhuma aba publicada ainda. Publique a planilha nas configurações.</p>{% endif %}
+{% for a in abas %}<div class="aba">
+<h3>{{a.name}} <small class="muted">({{a.row_count}} linhas)</small> {% if a.catalogada %}<span class="ok">✓ catalogada</span>{% else %}<span class="no">✗ sem descrição</span>{% endif %}</h3>
+<p><strong>Resumo da IA:</strong> {{a.resumo or '—'}}</p>
+{% if a.colunas %}<details><summary>Ver descrição das {{a.colunas|length}} colunas</summary>
+{% for c in a.colunas %}<div class="col"><span class="cn">{{c.name}}</span> — {{c.desc or '(sem descrição)'}}</div>{% endfor %}
+</details>{% endif %}
+<form method="post" action="/integracoes/whatsapp/catalogo"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="aba" value="{{a.name}}"><button class="sec" name="action" value="recatalog-one" {% if bg.running %}disabled{% endif %}>Catalogar só esta aba novamente</button></form>
+</div>{% endfor %}
+</section>
 </body></html>'''
 
 
@@ -523,7 +560,8 @@ def install(app):
                                       selected=selected, tables=tables, models=provider_models(model_registry, 'nvidia'), config=config,
                                       csrf=csrf, enabled=enabled, webhook=request.url_root.rstrip('/') + '/webhooks/whatsapp',
                                       stats=store.stats(), jobs=jobs, google_status=google_status,
-                                      nvidia_status=nvidia_status, groq_status=groq_status)
+                                      nvidia_status=nvidia_status, groq_status=groq_status,
+                                      sheet_name=sheet_title(), book_id=os.environ.get('GOOGLE_SPREADSHEET_ID', '').strip())
 
     @app.route('/integracoes/whatsapp/google', methods=['GET', 'POST'])
     def wa_google():
@@ -671,7 +709,39 @@ def install(app):
                                'Google recusou', 'Falha de conexão')
                 message = str(exc) if isinstance(exc, ValueError) and str(exc).startswith(safe_errors) else 'Não foi possível importar. Confira o JSON, compartilhamento e as APIs Google Sheets e Drive; veja o diagnóstico no terminal.'
         return render_template_string(GOOGLE_PANEL, csrf=csrf, books=books, tabs=tabs,
-                                      book_id=book_id, message=message, models=provider_models(model_registry, 'nvidia'))
+                                      book_id=book_id, message=message, models=provider_models(model_registry, 'nvidia'),
+                                      sheet_name=sheet_title())
+
+    @app.route('/integracoes/whatsapp/catalogo', methods=['GET', 'POST'])
+    def wa_catalog():
+        csrf = session.setdefault('wa_csrf', secrets.token_urlsafe(32))
+        msgs = {'sync-ok': 'Verificação iniciada. Se a planilha mudou, ele reimporta e recataloga sozinho.',
+                'cat-all': 'Recatalogação de todas as abas iniciada em segundo plano.',
+                'cat-one': 'Recatalogação da aba iniciada em segundo plano.',
+                'busy': 'Já existe uma tarefa em andamento. Aguarde terminar antes de iniciar outra.'}
+        if request.method == 'POST':
+            if not same(request.form.get('csrf', ''), csrf):
+                return Response('Reabra a página e tente novamente.', 403)
+            action = request.form.get('action', '')
+            code = 'busy'
+            if action == 'sync':
+                code = 'sync-ok' if start_sync_now(root) else 'busy'
+            elif action == 'recatalog-all':
+                code = 'cat-all' if start_recatalog(root) else 'busy'
+            elif action == 'recatalog-one':
+                aba = request.form.get('aba', '').strip()
+                code = 'cat-one' if (aba and start_recatalog(root, only=aba)) else 'busy'
+            return redirect('/integracoes/whatsapp/catalogo?m=' + code)
+        try:
+            abas = catalog_overview(root)
+        except Exception as exc:
+            log_failure('Painel de catálogo falhou ao ler as abas', exc)
+            abas = []
+        book_id = os.environ.get('GOOGLE_SPREADSHEET_ID', '').strip()
+        message = msgs.get(request.args.get('m', ''), '')
+        return render_template_string(CATALOG_PANEL, csrf=csrf, abas=abas,
+                                      sheet_name=sheet_title(), book_id=book_id,
+                                      bg=background_status(), message=message)
 
     @app.post('/integracoes/whatsapp/testar')
     def wa_test_agent():
