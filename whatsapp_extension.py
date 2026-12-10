@@ -327,32 +327,95 @@ CATALOG_STEP = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 </body></html>'''
 
 
-CATALOG_PANEL = '''<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Catálogo da planilha</title>
+CATALOG_PANEL = '''<!DOCTYPE html><html lang="pt-BR"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Catálogo da planilha</title>
 {% if bg.running %}<meta http-equiv="refresh" content="4">{% endif %}
-<style>body{font:16px system-ui;max-width:900px;margin:30px auto;padding:0 20px;color:#17324d;background:#f6f8fb}section{background:white;padding:20px;margin:16px 0;border-radius:12px}h1{margin-bottom:4px}button{font:inherit;padding:10px 16px;cursor:pointer;background:#1463a6;color:white;border:0;border-radius:8px}button.sec{background:#128c7e}form{display:inline}.conn{background:#e8f1fb;border:1px solid #bcd7f2;padding:14px 18px;border-radius:12px}.ok{color:#176943;font-weight:600}.no{color:#a52222;font-weight:600}.aba{border:1px solid #e0e7ee;border-radius:10px;padding:14px;margin:12px 0}.col{margin:6px 0;padding:8px 10px;background:#f6f8fb;border-radius:6px}.cn{font-family:monospace;font-weight:bold}.muted{color:#53677d}.bar{background:#eef3f8;border-left:4px solid #1463a6;padding:12px 16px;border-radius:8px;margin:12px 0}</style></head><body>
-<a href="/integracoes/whatsapp?source=google">Voltar às configurações</a><h1>Catálogo da planilha</h1>
-<div class="conn">🔗 Conectado à planilha: <strong>{{sheet_name or ('ID ' + book_id if book_id else 'não configurada')}}</strong></div>
-{% if message %}<section class="bar">{{message}}</section>{% endif %}
-{% if bg.running %}<section class="bar"><strong>Tarefa em andamento:</strong> {{bg.tarefa}} — {{bg.mensagem}}{% if bg.total %} ({{bg.feitas}}/{{bg.total}}){% endif %}<br><span class="muted">Esta página atualiza sozinha. O robô continua respondendo normalmente.</span></section>{% endif %}
-<section>
-<h2>Ações</h2>
-<form method="post" action="/integracoes/whatsapp/catalogo"><input type="hidden" name="csrf" value="{{csrf}}"><button name="action" value="sync" {% if bg.running %}disabled{% endif %}>Atualizar agora</button></form>
-<form method="post" action="/integracoes/whatsapp/catalogo"><input type="hidden" name="csrf" value="{{csrf}}"><button class="sec" name="action" value="recatalog-all" {% if bg.running %}disabled{% endif %}>Catalogar tudo novamente</button></form>
-<p class="muted">"Atualizar agora" verifica a planilha na hora (sem esperar os 5 min) e só reimporta se mudou. "Catalogar tudo novamente" refaz os resumos de todas as abas em segundo plano.</p>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script>globalThis.tailwind=globalThis.tailwind||{};globalThis.tailwind.config={darkMode:'class',theme:{extend:{colors:{
+'light-primary':'#00482E','light-on-primary':'#FFFFFF','light-primary-container':'#156142','light-on-primary-container':'#92DAB2',
+'light-secondary-container':'#CCEAD6','light-on-secondary-container':'#506A5B','light-error-container':'#FFDAD6',
+'light-background':'#F7FAF5','light-on-background':'#191C1A','light-surface':'#F7FAF5','light-surface-container-lowest':'#FFFFFF',
+'light-surface-container-low':'#F2F4EF','light-surface-container':'#ECEFEA','light-on-surface':'#191C1A',
+'light-on-surface-variant':'#404943','light-outline':'#707972','light-outline-variant':'#BFC9C1',
+'light-warning':'#9B4500','light-warning-container':'#FFDBCA','light-on-warning-container':'#331200',
+'light-success':'#006D30','light-success-container':'#95F8A7','light-on-success-container':'#00210A'},
+borderRadius:{'sm':'6px','DEFAULT':'8px','md':'12px','lg':'16px','full':'9999px'},
+fontFamily:{'display':['"Red Hat Text"','sans-serif'],'headline':['"Red Hat Text"','sans-serif'],'body':['"Instrument Sans"','sans-serif'],'mono':['"Spline Sans Mono"','monospace']}}}};</script>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Red+Hat+Text:wght@500;600;700&amp;family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+<style>.material-symbols-outlined{display:inline-block;width:1em;height:1em;line-height:1!important;vertical-align:middle}details>summary::-webkit-details-marker{display:none}</style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body antialiased">
+<main class="w-full max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8 flex flex-col gap-6">
+<header class="flex flex-col gap-4">
+<a href="/integracoes/whatsapp?source=google" class="inline-flex items-center gap-1 text-sm font-semibold text-light-primary hover:text-light-primary-container w-fit">
+<span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span><span>Voltar às configurações</span></a>
+<h1 class="font-display text-3xl sm:text-4xl font-semibold">Catálogo da planilha</h1>
+</header>
+
+<section class="flex flex-col gap-2">
+<div class="flex items-center gap-4 px-4 py-3.5 rounded-md bg-light-secondary-container/45 border border-light-outline-variant">
+<div class="w-9 h-9 rounded bg-light-primary/10 text-light-primary flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">table_view</span></div>
+<div class="flex-1 min-w-0 flex flex-wrap items-center justify-between gap-2">
+<p class="text-sm">Conectado à planilha: <strong class="font-semibold text-light-primary">{{sheet_name or ('ID ' + book_id if book_id else 'não configurada')}}</strong></p>
+<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-light-success-container/70 text-light-on-success-container text-xs font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-light-success"></span>Ativa</span>
+</div></div>
+{% if message %}<div class="px-4 py-3 rounded-md bg-light-secondary-container/45 border border-light-outline-variant text-sm">{{message}}</div>{% endif %}
+{% if bg.running %}<div class="flex flex-col gap-2 px-4 py-3.5 rounded-md bg-light-warning-container/40 border border-light-warning/25 text-light-on-warning-container">
+<div class="flex items-start gap-4"><div class="w-9 h-9 rounded bg-light-warning/10 text-light-warning flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">sync</span></div>
+<div class="flex-1 min-w-0 flex flex-col gap-1"><h2 class="font-semibold text-base">Tarefa em andamento: {{bg.tarefa}} — {{bg.mensagem}}{% if bg.total %} ({{bg.feitas}} de {{bg.total}}){% endif %}</h2>
+<p class="text-sm text-light-on-warning-container/90">Esta página se atualiza sozinha enquanto a tarefa roda em segundo plano, e o robô continua respondendo normalmente.</p></div></div>
+<div class="pl-[52px]"><div class="w-full h-1.5 rounded-full bg-light-warning/15 overflow-hidden"><div class="h-full rounded-full bg-light-warning" style="width: {{ ((bg.feitas * 100) // bg.total) if bg.total else 10 }}%"></div></div></div></div>{% endif %}
 </section>
+
 <section>
-<h2>Abas ({{abas|length}})</h2>
-{% if not abas %}<p class="no">Nenhuma aba publicada ainda. Publique a planilha nas configurações.</p>{% endif %}
-{% for a in abas %}<div class="aba">
-<h3>{{a.name}} <small class="muted">({{a.row_count}} linhas)</small> {% if a.catalogada %}<span class="ok">✓ catalogada</span>{% else %}<span class="no">✗ sem descrição</span>{% endif %}</h3>
-<p><strong>Resumo da IA:</strong> {{a.resumo or '—'}}</p>
-{% if a.colunas %}<details><summary>Ver descrição das {{a.colunas|length}} colunas</summary>
-{% for c in a.colunas %}<div class="col"><span class="cn">{{c.name}}</span> — {{c.desc or '(sem descrição)'}}</div>{% endfor %}
-</details>{% endif %}
-<form method="post" action="/integracoes/whatsapp/catalogo"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="aba" value="{{a.name}}"><button class="sec" name="action" value="recatalog-one" {% if bg.running %}disabled{% endif %}>Catalogar só esta aba novamente</button></form>
-</div>{% endfor %}
+<article class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-4">
+<h2 class="font-headline text-lg font-semibold">Ações</h2>
+<div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+<div class="h-full flex flex-col justify-between gap-4 p-4 rounded bg-light-surface-container-low border border-light-outline-variant/60">
+<p class="text-sm text-light-on-surface-variant">Verifica a planilha na hora (sem esperar os 5 min) e só reimporta se algo mudou, sem reescrever as descrições que já existem.</p>
+<form method="post" action="/integracoes/whatsapp/catalogo"><input type="hidden" name="csrf" value="{{csrf}}">
+<button name="action" value="sync" {% if bg.running %}disabled{% endif %} class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-light-primary text-light-on-primary shadow-sm hover:bg-light-primary-container disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
+<span class="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span><span class="text-sm font-semibold">Atualizar agora</span></button></form>
+</div>
+<div class="h-full flex flex-col justify-between gap-4 p-4 rounded bg-light-surface-container-low border border-light-outline-variant/60">
+<p class="text-sm text-light-on-surface-variant">Reanalisa todas as abas do zero e gera novos resumos e descrições de colunas com a IA, em segundo plano.</p>
+<form method="post" action="/integracoes/whatsapp/catalogo"><input type="hidden" name="csrf" value="{{csrf}}">
+<button name="action" value="recatalog-all" {% if bg.running %}disabled{% endif %} class="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-light-surface-container-lowest text-light-primary border border-light-outline-variant hover:bg-light-secondary-container/35 hover:border-light-primary disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
+<span class="material-symbols-outlined text-[18px]" aria-hidden="true">auto_awesome</span><span class="text-sm font-semibold">Catalogar tudo novamente</span></button></form>
+</div></div></article>
 </section>
-</body></html>'''
+
+<section class="flex flex-col gap-4">
+<h2 class="font-headline text-2xl font-semibold">Abas (<span class="tabular-nums">{{abas|length}}</span>)</h2>
+{% if not abas %}<p class="text-sm text-light-on-warning-container">Nenhuma aba publicada ainda. Publique a planilha nas configurações.</p>{% endif %}
+<div class="flex flex-col gap-4">
+{% for a in abas %}<article class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-4">
+<header class="flex flex-wrap items-center justify-between gap-2">
+<div class="flex flex-wrap items-center gap-2"><h3 class="font-headline text-lg font-semibold">{{a.name}}</h3>
+<span class="font-mono text-xs text-light-on-surface-variant tabular-nums px-2 py-0.5 rounded bg-light-surface-container-low">{{a.row_count}} linhas</span></div>
+{% if a.catalogada %}<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-light-success-container/70 text-light-on-success-container text-xs font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-light-success"></span>Catalogada</span>
+{% else %}<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-light-warning-container/75 text-light-on-warning-container text-xs font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-light-warning"></span>Sem descrição</span>{% endif %}
+</header>
+<div class="bg-light-surface-container-low rounded p-4"><p class="text-sm">
+<span class="font-semibold text-light-primary mr-1">Resumo da IA:</span>{% if a.resumo %}{{a.resumo}}{% else %}<span class="text-light-on-surface-variant">Esta aba ainda não possui resumo gerado. Clique em “Catalogar só esta aba novamente”.</span>{% endif %}</p></div>
+{% if a.colunas %}<details class="group rounded border border-light-outline-variant overflow-hidden">
+<summary class="flex items-center justify-between gap-4 px-4 py-3 cursor-pointer select-none hover:bg-light-surface-container-low list-none">
+<span class="text-sm font-semibold text-light-primary">Ver descrição das {{a.colunas|length}} colunas</span>
+<span class="material-symbols-outlined text-[20px] text-light-primary group-open:rotate-180 transition-transform" aria-hidden="true">expand_more</span></summary>
+<div class="border-t border-light-outline-variant bg-light-surface-container-low/60 divide-y divide-light-outline-variant/60">
+{% for c in a.colunas %}<div class="px-4 py-3 flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-4">
+<span class="font-mono text-xs text-light-on-surface sm:w-48 shrink-0">{{c.name}}</span>
+<p class="text-sm text-light-on-surface-variant">{{c.desc or '(sem descrição)'}}</p></div>{% endfor %}
+</div></details>{% endif %}
+<footer class="pt-2 border-t border-light-outline-variant/60 flex items-center justify-end">
+<form method="post" action="/integracoes/whatsapp/catalogo"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="aba" value="{{a.name}}">
+<button name="action" value="recatalog-one" {% if bg.running %}disabled{% endif %} class="inline-flex items-center justify-center gap-1 px-4 py-2 rounded bg-light-surface-container-lowest text-light-primary border border-light-outline-variant hover:bg-light-secondary-container/35 hover:border-light-primary disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
+<span class="material-symbols-outlined text-[18px]" aria-hidden="true">autorenew</span><span class="text-xs font-semibold">Catalogar só esta aba novamente</span></button></form>
+</footer></article>{% endfor %}
+</div></section>
+</main></body></html>'''
 
 
 CHATBOT_HOME = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
