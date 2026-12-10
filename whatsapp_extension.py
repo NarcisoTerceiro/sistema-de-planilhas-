@@ -125,11 +125,10 @@ def send_typing(message_id):
     try:
         resp = requests.post(f'https://graph.facebook.com/{version}/{phone_id}/messages',
                              headers={'Authorization': f'Bearer {token}'}, json=payload, timeout=10)
-        # Diagnostico: registra CADA reenvio do 'digitando' (batimento), para
-        # confirmar que ele reinicia os ~25s de 10 em 10s. Falha e logada como aviso.
-        if resp.status_code == 200:
-            log.info('Digitando reenviado: HTTP 200 (reinicia os ~25s).')
-        else:
+        # Loga SÓ quando a Meta nao aceita (rate-limit, token, versao). Sucesso nao
+        # gera log, para nao poluir. Uma falha pontual nao para o reenvio: o laco
+        # continua e tenta de novo no proximo ciclo (ver _manter_digitando).
+        if resp.status_code != 200:
             corpo = (resp.text or '')[:300]
             log.warning('Digitando recusado pela Meta: HTTP %s | %s', resp.status_code, corpo)
     except Exception as exc:
