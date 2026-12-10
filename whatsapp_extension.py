@@ -125,9 +125,11 @@ def send_typing(message_id):
     try:
         resp = requests.post(f'https://graph.facebook.com/{version}/{phone_id}/messages',
                              headers={'Authorization': f'Bearer {token}'}, json=payload, timeout=10)
-        # Diagnostico: registra quando a Meta NAO aceita o 'digitando' (ex.: rate-limit,
-        # token, versao da API). Sucesso nao gera log para nao poluir. Nunca quebra o fluxo.
-        if resp.status_code != 200:
+        # Diagnostico: registra CADA reenvio do 'digitando' (batimento), para
+        # confirmar que ele reinicia os ~25s de 10 em 10s. Falha e logada como aviso.
+        if resp.status_code == 200:
+            log.info('Digitando reenviado: HTTP 200 (reinicia os ~25s).')
+        else:
             corpo = (resp.text or '')[:300]
             log.warning('Digitando recusado pela Meta: HTTP %s | %s', resp.status_code, corpo)
     except Exception as exc:
@@ -177,10 +179,11 @@ class Worker:
             parar_digitando = threading.Event()
 
             def _manter_digitando():
-                # Reenvia a cada 12s porque o indicador da Meta expira em ~25s.
-                # Margem folgada pra nunca abrir brecha (o "digitando" sumir).
+                # Reenvia a cada 10s porque o indicador da Meta expira em ~25s.
+                # Margem folgada pra nunca abrir brecha (o "digitando" sumir): cada
+                # reenvio reinicia a contagem dos ~25s.
                 send_typing(job['id'])
-                while not parar_digitando.wait(12):
+                while not parar_digitando.wait(10):
                     send_typing(job['id'])
 
             threading.Thread(target=_manter_digitando, name='whatsapp-typing', daemon=True).start()
