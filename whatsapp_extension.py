@@ -253,32 +253,107 @@ body{font:16px system-ui;max-width:960px;margin:35px auto;padding:0 20px;color:#
 <p>Envie <code>/reiniciar</code> no WhatsApp para começar outra conversa. Esta versão recebe mensagens de texto.</p></section></html>'''
 
 
-GOOGLE_PANEL = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Google Sheets</title>
-<style>body{font:16px system-ui;max-width:850px;margin:30px auto;padding:20px;background:#f6f8fb}section{background:white;padding:20px;margin:18px 0;border-radius:10px}label{display:block;margin:12px 0}input,select,button,textarea{font:inherit;padding:10px;max-width:100%;box-sizing:border-box}textarea{width:100%}button{cursor:pointer}p{line-height:1.5}</style>
-<a href="/chatbot-whatsapp">Voltar ao Chatbot WhatsApp</a><h1>Configurações do Chatbot WhatsApp</h1>
-{% if sheet_name or book_id %}<div id="catmodal" style="position:fixed;top:20px;right:20px;max-width:320px;background:white;border:1px solid #bcd7f2;border-left:5px solid #1463a6;border-radius:12px;box-shadow:0 10px 30px #16334d22;padding:16px 18px;z-index:9999">
-<button type="button" onclick="document.getElementById('catmodal').style.display='none'" style="float:right;border:0;background:none;font-size:20px;cursor:pointer;color:#53677d" aria-label="Fechar">×</button>
-<strong>🔗 Conectado à planilha</strong><p style="margin:8px 0">{{sheet_name or ('ID ' + book_id)}}</p>
-<a href="/integracoes/whatsapp/catalogo" style="display:inline-block;background:#1463a6;color:white;text-decoration:none;padding:9px 14px;border-radius:8px">Ver abas, catálogo e atualizar →</a></div>{% endif %}
-<section><h2>Origem da planilha</h2><form method="get" action="/integracoes/whatsapp"><label>De onde deseja importar?<select name="source" onchange="this.form.submit()"><option value="sessions">Sessões do sistema</option><option value="google" selected>Conta de serviço Google</option></select></label><noscript><button>Selecionar origem</button></noscript></form></section>
-<p>Usa o JSON configurado no servidor. Não é necessário enviar a chave nesta tela.</p>
-{% if message %}<section role="alert">{{message}}</section>{% endif %}
-<section><h2>1. Escolha a planilha</h2>
-<form method="post" action="/integracoes/whatsapp?source=google"><input type="hidden" name="csrf" value="{{csrf}}"><button name="action" value="books">Atualizar lista de planilhas</button></form>
-{% if books %}<form method="post" action="/integracoes/whatsapp?source=google"><input type="hidden" name="csrf" value="{{csrf}}"><label>Planilha<select name="book_id" required>{% for b in books %}<option value="{{b.id}}">{{b.name}}</option>{% endfor %}</select></label><button name="action" value="open">Abrir abas</button></form>{% endif %}
-<p>Ou abra diretamente pelo ID, sem precisar listar no Drive:</p><form method="post" action="/integracoes/whatsapp?source=google"><input type="hidden" name="csrf" value="{{csrf}}"><label>ID da planilha<input name="book_id" value="{{book_id}}" required maxlength="200"></label><button name="action" value="open">Abrir pelo ID</button></form>
-<p>Para a busca, habilite as APIs Google Drive e Google Sheets. A planilha deve estar compartilhada com o client_email do JSON.</p></section>
-{% if tabs %}<section><h2>2. Selecione as abas</h2><form method="post" action="/integracoes/whatsapp?source=google"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="book_id" value="{{book_id}}">
-<label><input type="checkbox" checked onchange="this.form.querySelectorAll('input[name=tabs]').forEach(x=>x.checked=this.checked)"> Todas as abas</label>
-{% for t in tabs %}<label><input type="checkbox" name="tabs" value="{{t.id}}" checked> {{t.name}}</label>{% endfor %}
-<label>Modelo NVIDIA do Chatbot<select name="model_id" required>{% for m in models %}<option value="{{m.id}}">{{m.model}}</option>{% endfor %}</select></label>
-{% if not models %}<p role="alert">Nenhum modelo NVIDIA está configurado. Configure a API NVIDIA no Data Formulator antes de publicar o Chatbot.</p>{% endif %}
-<label>Orientações adicionais<textarea name="rules" maxlength="10000" rows="4"></textarea></label>
-<button name="action" value="catalogar">Publicar e catalogar com IA (recomendado)</button>
-<button name="action" value="publish">Publicar direto (sem catalogar)</button></form>
-<p style="font-size:14px;color:#53677d">"Publicar e catalogar" publica a planilha na hora e depois a IA descreve cada aba uma por uma (você acompanha o progresso). Isso deixa as respostas do robô mais rápidas e certeiras.</p></section>{% endif %}
-<p>A importação cria uma cópia para consulta; não altera o Google Sheets. Para atualizar os dados, importe novamente. Abas vazias são ignoradas.</p>
-<p>No Render gratuito, esta escolha pode se perder ao reiniciar. Para recarga automática, configure GOOGLE_SPREADSHEET_ID, WHATSAPP_SHEET_NAMES (vazio = todas) e WHATSAPP_RESTORE_FROM_GOOGLE=true nas variáveis do servidor.</p></html>'''
+GOOGLE_PANEL = '''<!DOCTYPE html><html lang="pt-BR"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Configurações do Chatbot WhatsApp</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script>globalThis.tailwind=globalThis.tailwind||{};globalThis.tailwind.config={darkMode:'class',theme:{extend:{colors:{
+'light-primary':'#00482E','light-on-primary':'#FFFFFF','light-primary-container':'#156142',
+'light-secondary-container':'#CCEAD6','light-on-secondary-container':'#506A5B',
+'light-surface':'#F7FAF5','light-surface-container-lowest':'#FFFFFF','light-surface-container-low':'#F2F4EF',
+'light-on-surface':'#191C1A','light-on-surface-variant':'#404943','light-outline':'#707972','light-outline-variant':'#BFC9C1',
+'light-warning':'#9B4500','light-warning-container':'#FFDBCA','light-on-warning-container':'#331200',
+'light-success':'#006D30','light-success-container':'#95F8A7','light-on-success-container':'#00210A'},
+borderRadius:{'sm':'6px','DEFAULT':'8px','md':'12px','lg':'16px','full':'9999px'},
+fontFamily:{'display':['"Red Hat Text"','sans-serif'],'headline':['"Red Hat Text"','sans-serif'],'body':['"Instrument Sans"','sans-serif'],'mono':['"Spline Sans Mono"','monospace']}}}};</script>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=Red+Hat+Text:wght@500;600;700&amp;family=Spline+Sans+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+<style>.material-symbols-outlined{display:inline-block;width:1em;height:1em;line-height:1!important;vertical-align:middle}
+.fld{width:100%;border-radius:8px;border:1px solid #BFC9C1;background:#FFFFFF;padding:10px 14px;font-size:14px;color:#191C1A}
+.fld:focus{outline:none;border-color:#00482E;box-shadow:0 0 0 3px rgba(0,72,46,.15)}</style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body antialiased">
+<div class="flex flex-col">
+<main class="w-full max-w-5xl mx-auto lg:pr-[340px] px-4 sm:px-6 py-6 sm:py-8 flex flex-col gap-6">
+
+<header class="flex flex-col gap-3">
+<a href="/chatbot-whatsapp" class="inline-flex items-center gap-1 text-sm font-semibold text-light-primary hover:text-light-primary-container w-fit"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span><span>Voltar ao Chatbot WhatsApp</span></a>
+<div class="flex items-center gap-3"><div class="w-10 h-10 rounded-md bg-light-secondary-container/70 text-light-primary flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-[24px]" aria-hidden="true">table_view</span></div>
+<h1 class="font-display text-3xl sm:text-4xl font-semibold">Configurações do Chatbot WhatsApp</h1></div>
+<p class="text-sm text-light-on-surface-variant max-w-prose">Prepare, conecte e publique a planilha Google que o robô usa como base para responder no WhatsApp.</p>
+</header>
+
+<section><article class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-4">
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">table_chart</span><h2 class="font-headline text-lg font-semibold">Origem da planilha</h2></div>
+<form method="get" action="/integracoes/whatsapp" class="flex flex-col gap-1 max-w-md"><label class="text-xs font-semibold">De onde deseja importar?</label>
+<select name="source" onchange="this.form.submit()" class="fld"><option value="sessions">Sessões do sistema</option><option value="google" selected>Conta de serviço Google</option></select>
+<noscript><button class="mt-2 px-4 py-2 rounded bg-light-primary text-light-on-primary">Selecionar</button></noscript></form>
+<p class="text-sm text-light-on-surface-variant">Usa o JSON configurado no servidor. Não é necessário enviar a chave nesta tela.</p>
+</article></section>
+
+{% if message %}<div class="px-4 py-3 rounded-md bg-light-warning-container/40 border border-light-warning/25 text-light-on-warning-container text-sm">{{message}}</div>{% endif %}
+
+<section><article class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-4">
+<div class="flex flex-wrap items-center justify-between gap-2">
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">grid_on</span><h2 class="font-headline text-lg font-semibold">1. Escolha a planilha</h2></div>
+<form method="post" action="/integracoes/whatsapp?source=google"><input type="hidden" name="csrf" value="{{csrf}}">
+<button name="action" value="books" class="inline-flex items-center gap-1 px-4 py-2 rounded bg-light-surface-container-lowest text-light-primary border border-light-outline-variant hover:border-light-primary text-sm font-semibold"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>Atualizar lista de planilhas</button></form>
+</div>
+{% if books %}<form method="post" action="/integracoes/whatsapp?source=google" class="flex flex-col gap-1"><input type="hidden" name="csrf" value="{{csrf}}">
+<label class="text-xs font-semibold">Planilha do Google Drive</label>
+<div class="flex flex-col sm:flex-row gap-2"><select name="book_id" required class="fld flex-1">{% for b in books %}<option value="{{b.id}}">{{b.name}}</option>{% endfor %}</select>
+<button name="action" value="open" class="inline-flex items-center justify-center gap-1 px-4 py-2 rounded bg-light-primary text-light-on-primary text-sm font-semibold shrink-0">Abrir abas</button></div></form>{% endif %}
+<form method="post" action="/integracoes/whatsapp?source=google" class="flex flex-col gap-1 pt-3 border-t border-light-outline-variant/60"><input type="hidden" name="csrf" value="{{csrf}}">
+<label class="text-xs font-semibold text-light-on-surface-variant">Ou abrir direto pelo ID da planilha</label>
+<div class="flex flex-col sm:flex-row gap-2"><input name="book_id" value="{{book_id}}" required maxlength="200" placeholder="Cole aqui o ID da planilha Google" class="fld flex-1 font-mono text-xs">
+<button name="action" value="open" class="inline-flex items-center justify-center gap-1 px-4 py-2 rounded bg-light-surface-container-lowest text-light-primary border border-light-outline-variant hover:border-light-primary text-sm font-semibold shrink-0"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">open_in_new</span>Abrir pelo ID</button></div></form>
+<p class="text-sm text-light-on-surface-variant">Habilite as APIs Google Drive e Sheets. A planilha deve estar compartilhada com o client_email do JSON.</p>
+</article></section>
+
+{% if tabs %}<section><article class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-sm flex flex-col gap-4">
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">view_list</span><h2 class="font-headline text-lg font-semibold">2. Selecione as abas</h2></div>
+<form method="post" action="/integracoes/whatsapp?source=google" class="flex flex-col gap-4"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="book_id" value="{{book_id}}">
+<label class="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked onchange="this.closest('form').querySelectorAll('input[name=tabs]').forEach(x=>x.checked=this.checked)" class="rounded border-light-outline text-light-primary"> Todas as abas</label>
+<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+{% for t in tabs %}<label class="flex items-center gap-2 p-3 rounded bg-light-surface-container-low border border-light-outline-variant/60 cursor-pointer hover:border-light-primary">
+<input type="checkbox" name="tabs" value="{{t.id}}" checked class="rounded border-light-outline text-light-primary">
+<span class="material-symbols-outlined text-[18px] text-light-primary" aria-hidden="true">table_rows</span>
+<span class="text-sm truncate">{{t.name}}</span></label>{% endfor %}</div>
+<div class="flex flex-col gap-1 max-w-md pt-3 border-t border-light-outline-variant/60"><label class="text-xs font-semibold">Modelo NVIDIA do Chatbot</label>
+<select name="model_id" required class="fld">{% for m in models %}<option value="{{m.id}}">{{m.model}}</option>{% endfor %}</select>
+{% if not models %}<p class="text-sm text-light-on-warning-container">Nenhum modelo NVIDIA configurado. Configure a API NVIDIA no Data Formulator antes de publicar.</p>{% endif %}</div>
+<div class="flex flex-col gap-1"><label class="text-xs font-semibold">Orientações adicionais para o robô</label>
+<textarea name="rules" maxlength="10000" rows="4" class="fld"></textarea></div>
+<div class="pt-3 border-t border-light-outline-variant/60 flex flex-wrap items-center justify-between gap-3">
+<p class="text-sm text-light-on-surface-variant">Cria uma cópia para consulta, sem alterar sua planilha no Google.</p>
+<div class="flex flex-wrap gap-2">
+<button name="action" value="publish" class="inline-flex items-center gap-1 px-4 py-2.5 rounded bg-light-surface-container-lowest text-light-primary border border-light-outline-variant hover:border-light-primary text-sm font-semibold">Publicar direto</button>
+<button name="action" value="catalogar" class="inline-flex items-center gap-2 px-4 py-2.5 rounded bg-light-primary text-light-on-primary shadow-sm hover:bg-light-primary-container text-sm font-semibold"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">publish</span>Publicar e catalogar com IA</button></div></div>
+</form>
+<p class="text-xs text-light-on-surface-variant">"Publicar e catalogar" publica na hora e a IA descreve cada aba (você acompanha o progresso). Deixa as respostas mais rápidas e certeiras.</p>
+</article></section>{% endif %}
+
+<p class="text-xs text-light-on-surface-variant">A importação cria uma cópia para consulta; não altera o Google Sheets. Para atualizar, importe novamente. Abas vazias são ignoradas. No plano gratuito, a escolha pode se perder ao reiniciar — para recarga automática, configure GOOGLE_SPREADSHEET_ID e WHATSAPP_RESTORE_FROM_GOOGLE=true nas variáveis do servidor.</p>
+</main>
+
+<aside aria-label="Status" class="mx-4 mb-6 lg:mb-0 lg:mx-0 lg:fixed lg:top-6 lg:right-6 lg:w-80 z-40 flex flex-col gap-4">
+{% if sheet_name or book_id %}<div id="catmodal" class="bg-light-surface-container-lowest border border-light-primary/30 rounded-md p-4 shadow-md flex flex-col gap-4">
+<div class="flex items-start justify-between gap-2"><div class="flex items-center gap-2 min-w-0">
+<div class="w-9 h-9 rounded bg-light-secondary-container/70 text-light-primary flex items-center justify-center shrink-0"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">link</span></div>
+<div class="min-w-0"><p class="text-xs font-semibold text-light-on-surface-variant">Conectado à planilha</p><p class="font-headline text-base font-semibold truncate">{{sheet_name or ('ID ' + book_id)}}</p></div></div>
+<button type="button" onclick="document.getElementById('catmodal').style.display='none'" aria-label="Fechar" class="w-8 h-8 rounded text-light-on-surface-variant hover:bg-light-surface-container-low shrink-0"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span></button></div>
+<a href="/integracoes/whatsapp/catalogo" class="w-full inline-flex items-center justify-between gap-2 px-4 py-2.5 rounded bg-light-primary text-light-on-primary shadow-sm hover:bg-light-primary-container text-sm font-semibold"><span>Ver abas, catálogo e atualizar</span><span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_forward</span></a>
+</div>{% endif %}
+<article class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 shadow-sm flex flex-col gap-3">
+<div class="flex items-center gap-2"><span class="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">hub</span><h2 class="font-headline text-base font-semibold">Estado das conexões</h2></div>
+<div class="flex flex-col gap-1.5">
+{% for item in conexoes %}<div class="px-3 py-2.5 rounded bg-light-surface-container-low border border-light-outline-variant/60 flex items-center justify-between gap-2">
+<span class="text-xs font-semibold text-light-on-surface-variant">{{item.nome}}</span>
+{% if item.ok %}<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-light-success-container/70 text-light-on-success-container text-xs font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-light-success"></span>{{item.rotulo}}</span>
+{% else %}<span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-light-warning-container/75 text-light-on-warning-container text-xs font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-light-warning"></span>{{item.rotulo}}</span>{% endif %}
+</div>{% endfor %}</div></article>
+</aside>
+</div></body></html>'''
 
 
 GOOGLE_CATALOG = '''<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Revisar catalogação</title>
@@ -774,9 +849,17 @@ def install(app):
                                'Confira GOOGLE_SERVICE_ACCOUNT_FILE', 'O JSON não é',
                                'Google recusou', 'Falha de conexão')
                 message = str(exc) if isinstance(exc, ValueError) and str(exc).startswith(safe_errors) else 'Não foi possível importar. Confira o JSON, compartilhamento e as APIs Google Sheets e Drive; veja o diagnóstico no terminal.'
+        _wa_ok = enabled
+        _google_ok = google_account_status() == 'arquivo configurado'
+        _nvidia_ok = bool(provider_models(model_registry, 'nvidia'))
+        conexoes = [
+            {'nome': 'WhatsApp / Meta', 'ok': _wa_ok, 'rotulo': 'Conectado' if _wa_ok else 'Pendente'},
+            {'nome': 'Google Sheets', 'ok': _google_ok, 'rotulo': 'Conectado' if _google_ok else 'Pendente'},
+            {'nome': 'IA (NVIDIA)', 'ok': _nvidia_ok, 'rotulo': 'Ativa' if _nvidia_ok else 'Pendente'},
+        ]
         return render_template_string(GOOGLE_PANEL, csrf=csrf, books=books, tabs=tabs,
                                       book_id=book_id, message=message, models=provider_models(model_registry, 'nvidia'),
-                                      sheet_name=sheet_title())
+                                      sheet_name=sheet_title(), conexoes=conexoes)
 
     @app.route('/integracoes/whatsapp/catalogo', methods=['GET', 'POST'])
     def wa_catalog():
