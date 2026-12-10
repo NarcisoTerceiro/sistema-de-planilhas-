@@ -767,6 +767,29 @@ def run_agent_attempt(app, workspace, chat_dir, identity, key, question, history
     (chat_dir / 'tmp').mkdir(exist_ok=True)
     inputs = [{'name': name} for name in workspace.list_tables()]
 
+    # Confirma que o CATALOGO (descrições) está no contexto desta pergunta: conta
+    # quantas ABAS têm resumo e quantas COLUNAS têm descrição nos metadados que o
+    # agente lê. É assim que a IA "consulta" a catalogação — entra junto com a
+    # pergunta, via DF. Cobertura de colunas = se a IA recebe a descricao coluna a
+    # coluna (o que evita ela chutar nome de coluna).
+    _abas_cat = 0
+    _cols_total = 0
+    _cols_desc = 0
+    for _n in [i['name'] for i in inputs]:
+        try:
+            _m = workspace.get_table_metadata(_n)
+            if (_m.description or '').strip() or any((c.description or '').strip() for c in _m.columns):
+                _abas_cat += 1
+            for _c in _m.columns:
+                _cols_total += 1
+                if (_c.description or '').strip():
+                    _cols_desc += 1
+        except Exception:
+            pass
+    logging.getLogger('whatsapp').info(
+        'Pergunta: catalogo no contexto de %d de %d abas e %d de %d colunas com descricao.',
+        _abas_cat, len(inputs), _cols_desc, _cols_total)
+
     # Diagnostico TEMPORARIO e so-leitura: com WHATSAPP_DUMP_TABLES=true, mostra
     # no log as colunas + as primeiras linhas de cada tabela publicada. Serve pra
     # ver como a planilha chega (ex.: por que EM_ANDAMENTO vira Coluna_N). Nao
