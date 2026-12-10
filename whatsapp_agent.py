@@ -367,6 +367,22 @@ def _needs_catalog(workspace, table_names):
     return True
 
 
+def _abas_sem_catalogo(workspace, table_names):
+    """Lista das abas que ainda NÃO têm nenhuma descrição (nem resumo da aba nem
+    de coluna). São as que precisam ser catalogadas — abas novas ou com colunas
+    diferentes. As que não mudaram já vêm com a descrição preservada."""
+    faltando = []
+    for name in table_names:
+        try:
+            meta = workspace.get_table_metadata(name)
+        except Exception:
+            continue
+        tem = bool((meta.description or '').strip()) or any((c.description or '').strip() for c in meta.columns)
+        if not tem:
+            faltando.append(name)
+    return faltando
+
+
 def auto_catalog_if_needed(root):
     """Na inicialização/restauração: se a planilha publicada ainda NÃO tem
     descrições (ex.: o disco do host limpou e reimportou o cru), recataloga
@@ -389,17 +405,22 @@ def auto_catalog_if_needed(root):
         log.info('Auto-catalogacao: publicacao incompleta (sem snapshot ou abas); nada a fazer.')
         return
     workspace = Workspace(identity_id='whatsapp:autocatalog', workspace_path=snapshot)
-    if not _needs_catalog(workspace, nomes):
+    # Cataloga SÓ as abas que estão sem descrição (novas ou com colunas diferentes).
+    # As abas que não mudaram já tiveram a descrição preservada na reimportação,
+    # então não entram aqui — evita refazer as 29 a cada mudança.
+    faltando = _abas_sem_catalogo(workspace, nomes)
+    if not faltando:
         log.info('Auto-catalogacao: planilha ja catalogada (%d abas); nada a fazer.', len(nomes))
         return
     cat_cfg = catalog_model_config(model_registry, config.get('model_id', ''))
     if not cat_cfg:
         log.warning('Auto-catalogacao: nenhum modelo de IA disponivel.')
         return
-    total = len(nomes)
-    log.info('Auto-catalogacao: descricoes ausentes; catalogando %d abas em segundo plano.', total)
+    total = len(faltando)
+    log.info('Auto-catalogacao: %d de %d abas sem descricao; catalogando em segundo plano.',
+             total, len(nomes))
     concluidas = 0
-    for nome in nomes:
+    for nome in faltando:
         try:
             resultado = catalog_tables(workspace, [nome], cat_cfg)
             info = resultado.get(nome, {})
@@ -1142,6 +1163,57 @@ def _sync_if_changed_locked(root):
     return _reimporta_e_recataloga(root, log, 'planilha mudou')
 
 
+def _preserva_descricoes(root, staging_ws, nomes):
+    """Antes de publicar uma reimportação: carrega para o staging as descrições que
+    já existiam na publicação ATUAL, para cada aba cujo conjunto de colunas NÃO
+    mudou. Assim, só as abas novas ou com colunas diferentes precisam ser
+    recatalogadas depois. Silencioso se não houver publicação anterior."""
+    from data_formulator.datalake.workspace import Workspace
+    log = logging.getLogger('whatsapp')
+    try:
+        config = read_config(Path(root))
+    except Exception:
+        return
+    rev = config.get('revision')
+    old_snap = Path(root) / 'snapshots' / str(rev)
+    if not rev or not old_snap.exists():
+        return
+    try:
+        old_ws = Workspace(identity_id='whatsapp:preserva', workspace_path=old_snap)
+        antigas = set(old_ws.list_tables())
+    except Exception:
+        return
+    mantidas = 0
+    for name in nomes:
+        if name not in antigas:
+            continue  # aba nova -> será catalogada do zero
+        try:
+            old_meta = old_ws.get_table_metadata(name)
+            new_meta = staging_ws.get_table_metadata(name)
+        except Exception:
+            continue
+        old_cols = {c.name: (c.description or '') for c in old_meta.columns}
+        # Só aproveita se as colunas forem EXATAMENTE as mesmas (senão, recataloga).
+        if set(old_cols) != {c.name for c in new_meta.columns}:
+            continue
+        tinha = bool((old_meta.description or '').strip()) or any(v.strip() for v in old_cols.values())
+        if not tinha:
+            continue
+        if (old_meta.description or '').strip():
+            new_meta.description = old_meta.description
+        for col in new_meta.columns:
+            d = old_cols.get(col.name, '')
+            if d:
+                col.description = d
+        try:
+            staging_ws.add_table_metadata(new_meta)
+            mantidas += 1
+        except Exception:
+            pass
+    if mantidas:
+        log.info('Reimportacao: descricoes preservadas de %d aba(s) sem mudanca de colunas.', mantidas)
+
+
 def _do_import_from_google(root):
     from google_sheets_data_loader import GoogleSheetsDataLoader
     from data_formulator.datalake.workspace import Workspace
@@ -1202,6 +1274,9 @@ def _do_import_from_google(root):
             imported.append(meta.name)
         if not imported:
             raise ValueError('As abas selecionadas não contêm registros.')
+        # Aproveita as descrições das abas que não mudaram (colunas iguais), para
+        # que a recatalogação depois só refaça as abas novas/alteradas.
+        _preserva_descricoes(root, workspace, imported)
         publish(root, staging, imported, model_id, os.environ.get('WHATSAPP_RULES', ''))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
